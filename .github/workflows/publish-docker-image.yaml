@@ -51,6 +51,7 @@ env:
 
 jobs:
   publish:
+    if: ${{ !github.event.deleted }}
     name: Build & Publish Docker Image
     runs-on: ubuntu-latest
     timeout-minutes: 60
