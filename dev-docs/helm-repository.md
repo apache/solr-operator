@@ -71,8 +71,11 @@ the website redirects to nightlies.apache.org. To move one of them to OCI:
    ```
 3. Commit the updated `index.yaml`, `index.yaml.asc` and `index.yaml.sha512` in solr-site.
 
-Versions from before the donation to Apache (`v0.2.x`) have no archive.apache.org copy, so they
-are left as they are.
+For `v0.3.0`, which has no `solr` chart, leave the workflow's `solr-chart-url` empty.
+
+Versions from before the donation to Apache (`v0.2.x`) were never Apache releases, and have no
+archive.apache.org copy to verify them against, so they are not published to the OCI registry and
+are not in the index.
 
 Once every entry points at OCI, the `/charts/*.tgz` redirect to nightlies in solr-site's
 `themes/solr/templates/htaccess.template` can be removed.

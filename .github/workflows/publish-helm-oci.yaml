@@ -36,9 +36,10 @@ on:
         required: true
         type: string
       solr-chart-url:
-        description: 'URL to solr Helm chart tarball on dist.apache.org or archive.apache.org (e.g., https://dist.apache.org/repos/dist/release/solr/solr-operator/v0.10.0/helm-charts/solr-0.10.0.tgz)'
-        required: true
+        description: 'URL to solr Helm chart tarball on dist.apache.org or archive.apache.org (e.g., https://dist.apache.org/repos/dist/release/solr/solr-operator/v0.10.0/helm-charts/solr-0.10.0.tgz). Leave empty for releases without a solr chart (v0.3.0 and earlier).'
+        required: false
         type: string
+        default: ''
       dry-run:
         description: 'Dry run - download and verify charts but do not push to the OCI registry'
         required: false
@@ -96,7 +97,13 @@ jobs:
           dist_re='^https://dist\.apache\.org/repos/dist/(release|dev)/solr/'
           archive_re='^https://archive\.apache\.org/dist/solr/'
 
-          for url in "${OPERATOR_CHART_URL}" "${SOLR_CHART_URL}"; do
+          # The solr chart only exists from v0.4.0 on, so it is optional.
+          urls=("${OPERATOR_CHART_URL}")
+          if [[ -n "${SOLR_CHART_URL}" ]]; then
+            urls+=("${SOLR_CHART_URL}")
+          fi
+
+          for url in "${urls[@]}"; do
             if [[ ! "${url}" =~ ${dist_re} && ! "${url}" =~ ${archive_re} ]]; then
               echo "Error: chart URLs must be from dist.apache.org or archive.apache.org: ${url}" >&2
               exit 1
@@ -106,13 +113,16 @@ jobs:
           # The .sha512 and .prov files both reference the chart's original filename, so
           # the downloads must keep their basenames rather than being renamed.
           OPERATOR_CHART_FILE="$(basename "${OPERATOR_CHART_URL}")"
-          SOLR_CHART_FILE="$(basename "${SOLR_CHART_URL}")"
+          SOLR_CHART_FILE=""
+          if [[ -n "${SOLR_CHART_URL}" ]]; then
+            SOLR_CHART_FILE="$(basename "${SOLR_CHART_URL}")"
+          fi
 
           if [[ ! "${OPERATOR_CHART_FILE}" =~ ^solr-operator-[0-9][A-Za-z0-9.+_-]*\.tgz$ ]]; then
             echo "Error: unexpected solr-operator chart filename: ${OPERATOR_CHART_FILE}" >&2
             exit 1
           fi
-          if [[ ! "${SOLR_CHART_FILE}" =~ ^solr-[0-9][A-Za-z0-9.+_-]*\.tgz$ ]]; then
+          if [[ -n "${SOLR_CHART_FILE}" && ! "${SOLR_CHART_FILE}" =~ ^solr-[0-9][A-Za-z0-9.+_-]*\.tgz$ ]]; then
             echo "Error: unexpected solr chart filename: ${SOLR_CHART_FILE}" >&2
             exit 1
           fi
@@ -121,7 +131,7 @@ jobs:
           echo "solr-chart-file=${SOLR_CHART_FILE}" >> "$GITHUB_OUTPUT"
           echo "URLs validated"
           echo "  solr-operator chart: ${OPERATOR_CHART_FILE}"
-          echo "  solr chart:          ${SOLR_CHART_FILE}"
+          echo "  solr chart:          ${SOLR_CHART_FILE:-(none)}"
 
       - name: Download charts, checksums, signatures and provenance
         env:
@@ -133,7 +143,11 @@ jobs:
 
           # The .prov file is what makes 'helm install --verify' work against the OCI
           # copy: 'helm push' uploads it automatically when it sits next to the chart.
-          for url in "${OPERATOR_CHART_URL}" "${SOLR_CHART_URL}"; do
+          urls=("${OPERATOR_CHART_URL}")
+          if [[ -n "${SOLR_CHART_URL}" ]]; then
+            urls+=("${SOLR_CHART_URL}")
+          fi
+          for url in "${urls[@]}"; do
             for suffix in "" .sha512 .asc .prov; do
               curl --fail --show-error --silent --location --retry 3 --retry-delay 5 \
                 -O "${url}${suffix}"
@@ -181,13 +195,17 @@ jobs:
           }
 
           OPERATOR_VERSION="$(chart_version "${OPERATOR_CHART_FILE}" solr-operator)"
-          SOLR_VERSION="$(chart_version "${SOLR_CHART_FILE}" solr)"
+          pairs=("solr-operator:${OPERATOR_VERSION}:${OPERATOR_CHART_FILE}")
+          SOLR_VERSION=""
+          if [[ -n "${SOLR_CHART_FILE}" ]]; then
+            SOLR_VERSION="$(chart_version "${SOLR_CHART_FILE}" solr)"
+            pairs+=("solr:${SOLR_VERSION}:${SOLR_CHART_FILE}")
+          fi
 
           # The byte-comparison further down assumes 'helm pull' writes <chart>-<version>.tgz,
           # i.e. exactly the released filename. Assert it here so a bad extraction fails with
           # a clear message instead of surfacing as a confusing error three steps later.
-          for pair in "solr-operator:${OPERATOR_VERSION}:${OPERATOR_CHART_FILE}" \
-                      "solr:${SOLR_VERSION}:${SOLR_CHART_FILE}"; do
+          for pair in "${pairs[@]}"; do
             IFS=: read -r name version file <<< "${pair}"
             if [[ "${file}" != "${name}-${version}.tgz" ]]; then
               echo "Error: ${name} chart version '${version}' does not match filename '${file}'" >&2
@@ -198,7 +216,7 @@ jobs:
           echo "operator-version=${OPERATOR_VERSION}" >> "$GITHUB_OUTPUT"
           echo "solr-version=${SOLR_VERSION}" >> "$GITHUB_OUTPUT"
           echo "Solr Operator chart version: ${OPERATOR_VERSION}"
-          echo "Solr chart version:          ${SOLR_VERSION}"
+          echo "Solr chart version:          ${SOLR_VERSION:-(none)}"
 
       - name: Log in to GitHub Container Registry
         if: ${{ !inputs.dry-run }}
@@ -221,7 +239,9 @@ jobs:
           set -euo pipefail
           # helm appends each chart's name, so both charts share one push target.
           helm push "${OPERATOR_CHART_FILE}" "${OCI_TARGET}"
-          helm push "${SOLR_CHART_FILE}" "${OCI_TARGET}"
+          if [[ -n "${SOLR_CHART_FILE}" ]]; then
+            helm push "${SOLR_CHART_FILE}" "${OCI_TARGET}"
+          fi
 
       # Packages are created private by default on ghcr.io. Re-pulling anonymously is what
       # catches that: it fails loudly rather than leaving a chart nobody can install.
@@ -242,11 +262,15 @@ jobs:
 
           mkdir -p pulled
           helm pull --verify "${OCI_TARGET}/solr-operator" --version "${OPERATOR_VERSION}" -d pulled
-          helm pull --verify "${OCI_TARGET}/solr" --version "${SOLR_VERSION}" -d pulled
+          if [[ -n "${SOLR_CHART_FILE}" ]]; then
+            helm pull --verify "${OCI_TARGET}/solr" --version "${SOLR_VERSION}" -d pulled
+          fi
 
           # The pulled charts must be byte-identical to the released ones.
           cmp "pulled/${OPERATOR_CHART_FILE}" "charts/${OPERATOR_CHART_FILE}"
-          cmp "pulled/${SOLR_CHART_FILE}" "charts/${SOLR_CHART_FILE}"
+          if [[ -n "${SOLR_CHART_FILE}" ]]; then
+            cmp "pulled/${SOLR_CHART_FILE}" "charts/${SOLR_CHART_FILE}"
+          fi
           echo "Charts are public, verifiable and identical to the released artifacts"
 
       - name: Summary
@@ -272,7 +296,11 @@ jobs:
             echo "| SHA512 checksums | verified |"
             echo "| GPG signatures | verified |"
             echo "| solr-operator chart version | \`${OPERATOR_VERSION}\` |"
-            echo "| solr chart version | \`${SOLR_VERSION}\` |"
+            if [[ -n "${SOLR_VERSION}" ]]; then
+              echo "| solr chart version | \`${SOLR_VERSION}\` |"
+            else
+              echo "| solr chart version | none in this release |"
+            fi
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -284,7 +312,9 @@ jobs:
               echo ""
               echo '```bash'
               echo "helm install solr-operator ${REGISTRY}/solr-operator --version ${OPERATOR_VERSION}"
-              echo "helm install example ${REGISTRY}/solr --version ${SOLR_VERSION}"
+              if [[ -n "${SOLR_VERSION}" ]]; then
+                echo "helm install example ${REGISTRY}/solr --version ${SOLR_VERSION}"
+              fi
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
