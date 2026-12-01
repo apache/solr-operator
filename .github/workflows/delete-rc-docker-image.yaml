@@ -1,0 +1,141 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+name: Delete RC Docker Image
+
+# Deletes the Docker image of a release candidate from Docker Hub, once it is not needed anymore.
+#
+# The "Publish Docker Image" workflow publishes apache/solr-operator:<version>-rc<N> from the RC branch
+# rc/<version>-rc<N>. The release wizard deletes that RC branch once the RC is done with, either because its
+# vote failed and a new RC is started, or because the release is published. Deleting the RC branch triggers this
+# workflow, which deletes the matching RC image.
+#
+# It can also be run manually, for an RC image whose branch is already gone. Only RC image tags (vX.Y.Z-rcN)
+# are ever deleted, never release images, and never while the RC branch still exists.
+
+on:
+  # The delete event has no branch filters, so the job below only runs for RC branches.
+  delete:
+  workflow_dispatch:
+    inputs:
+      rc-image-tag:
+        description: 'RC image tag to delete from apache/solr-operator, e.g. v0.11.0-rc1'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: delete-rc-docker-image-${{ github.event.ref || inputs.rc-image-tag }}
+  cancel-in-progress: false
+
+env:
+  DOCKERHUB_REPO: apache/solr-operator
+
+jobs:
+  delete:
+    name: Delete RC Docker Image
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'rc/')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Inputs and ref names are passed through the environment rather than interpolated into the script body, so
+      # that they cannot inject shell commands.
+      - name: Determine the RC image tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DELETED_REF: ${{ github.event.ref }}
+          INPUT_TAG: ${{ inputs.rc-image-tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            IMAGE_TAG="${INPUT_TAG}"
+          else
+            IMAGE_TAG="${DELETED_REF#rc/}"
+          fi
+          if [[ ! "${IMAGE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+$ ]]; then
+            echo "Error: '${IMAGE_TAG}' is not an RC image tag (vX.Y.Z-rcN). Only RC images are ever deleted." >&2
+            exit 1
+          fi
+          echo "image-tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Deleting ${DOCKERHUB_REPO}:${IMAGE_TAG}"
+
+      # An RC that still has its branch may still be under vote, so its image must stay.
+      - name: Verify the RC branch is gone
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.image-tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! HEADS="$(git ls-remote --heads "${REPO_URL}" "refs/heads/rc/${IMAGE_TAG}")"; then
+            echo "Error: could not check whether the RC branch rc/${IMAGE_TAG} exists" >&2
+            exit 1
+          fi
+          if [[ -n "${HEADS}" ]]; then
+            echo "Error: the RC branch rc/${IMAGE_TAG} still exists. Delete the RC branch, rather than only its image." >&2
+            exit 1
+          fi
+          echo "The RC branch rc/${IMAGE_TAG} does not exist"
+
+      # Tags are deleted through the Docker Hub API, since the registry API cannot delete a tag.
+      # DOCKERHUB_USER and DOCKERHUB_TOKEN are provided to the repository by ASF Infra. The token is kept out of
+      # command lines and logs.
+      - name: Delete the RC image tag from Docker Hub
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.image-tag }}
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DOCKERHUB_USER}" || -z "${DOCKERHUB_TOKEN}" ]]; then
+            echo "Error: the DOCKERHUB_USER and DOCKERHUB_TOKEN secrets are not available to this workflow." >&2
+            exit 1
+          fi
+
+          umask 077
+          CREDENTIALS_FILE="${RUNNER_TEMP}/dockerhub-credentials.json"
+          HEADER_FILE="${RUNNER_TEMP}/dockerhub-auth-header"
+          trap 'rm -f "${CREDENTIALS_FILE}" "${HEADER_FILE}"' EXIT
+
+          # jq reads the credentials from its environment, so that they are not in its command line either.
+          jq -n '{username: $ENV.DOCKERHUB_USER, password: $ENV.DOCKERHUB_TOKEN}' > "${CREDENTIALS_FILE}"
+          JWT="$(curl --fail --show-error --silent --retry 3 \
+            -H 'Content-Type: application/json' --data @"${CREDENTIALS_FILE}" \
+            https://hub.docker.com/v2/users/login | jq -r '.token')"
+          if [[ -z "${JWT}" || "${JWT}" == "null" ]]; then
+            echo "Error: could not log in to Docker Hub" >&2
+            exit 1
+          fi
+          echo "::add-mask::${JWT}"
+          echo "Authorization: Bearer ${JWT}" > "${HEADER_FILE}"
+
+          STATUS="$(curl --silent --show-error --retry 3 -o /dev/null -w '%{http_code}' -X DELETE \
+            -H @"${HEADER_FILE}" \
+            "https://hub.docker.com/v2/repositories/${DOCKERHUB_REPO}/tags/${IMAGE_TAG}/")"
+          case "${STATUS}" in
+            204|200) RESULT="Deleted \`${DOCKERHUB_REPO}:${IMAGE_TAG}\`" ;;
+            404)     RESULT="\`${DOCKERHUB_REPO}:${IMAGE_TAG}\` does not exist, there was nothing to delete" ;;
+            *)
+              echo "Error: deleting ${DOCKERHUB_REPO}:${IMAGE_TAG} failed with HTTP status ${STATUS}." >&2
+              echo "       The token needs the 'Delete' permission on ${DOCKERHUB_REPO}." >&2
+              exit 1
+              ;;
+          esac
+          echo "${RESULT}"
+          echo "## ${RESULT}" >> "$GITHUB_STEP_SUMMARY"
