@@ -1304,24 +1304,6 @@ groups:
       - https://github.com/apache/solr-operator/actions/workflows/publish-helm-oci.yaml
       - https://dist.apache.org/repos/dist/release/solr/solr-operator/{{ release_version }}/helm-charts/
   - !Todo
-    id: publish_crds
-    title: Publish the staged CRDs
-    depends: svn_release_mv
-    vars:
-      dist_release_url: https://dist.apache.org/repos/dist/release/solr/solr-operator/{{ release_version }}
-      crds_release_url: https://nightlies.apache.org/solr/release/operator/crds
-    commands: !Commands
-      root_folder: '{{ git_checkout_folder }}'
-      confirm_each_command: false
-      commands_text: |
-        This will upload the staged CRDs to the release location in nightlies.apache.org.
-        You will be prompted for your Apache password in the beggining, to use when uploading.
-      commands:
-        - !Command
-          cmd: ./hack/release/upload/upload_crds.sh  -a "{{ gpg.apache_id | default('<apache_id>', True) }}" -c "{{ crds_release_url }}" -r "{{ dist_release_url }}" -v "{{ release_version }}"
-          logfile: upload_crds.log
-          tee: true
-  - !Todo
     id: delete_rc_branches
     title: Delete the RC branches and RC Docker images
     depends: publish_docker_image
