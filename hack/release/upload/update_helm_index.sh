@@ -23,13 +23,16 @@ set -u
 
 show_help() {
 cat << EOF
-Usage: ./hack/release/upload/update_helm_index.sh [-h] [-g GPG_KEY] [-n] [-c] [-o OCI_BASE] [-v VERSION] (-r RELEASE_URL | -d CHARTS_DIR) -i INDEX_FILE
+Usage: ./hack/release/upload/update_helm_index.sh [-h] [-c] [-o OCI_BASE] [-v VERSION] (-r RELEASE_URL | -d CHARTS_DIR) -i INDEX_FILE
 
 Add (or replace) Helm chart versions in a Helm repository index.yaml, whose entries point at
 the OCI registry the charts were published to, instead of at HTTPS tarballs.
 
 The index is served from https://solr.apache.org/charts, and is checked into the solr-site
 repository. Point -i at the index.yaml in a solr-site checkout. Nothing is committed or uploaded.
+
+The index is not signed. Helm never checks a signature on a repository index: what 'helm install
+--verify' checks is each chart's .prov file, which is pushed to the OCI registry with the chart.
 
 An entry that already exists for the same chart and version is replaced in place, keeping its
 original 'created' timestamp. Its digest must not change, since the OCI copy is required to be
@@ -47,8 +50,6 @@ releases once they have been published to the OCI registry.
         Meant for testing.
     -v  Version of the release, e.g. v0.10.0 (Optional, defaults to the last path element of -r)
     -o  OCI registry the charts were pushed to (Optional, defaults to ${DEFAULT_OCI_BASE})
-    -g  GPG Key to sign the new index file (Optional, defaults to the gpg default key)
-    -n  Do not sign the index, or write its checksum. Meant for testing.
 EOF
 }
 
@@ -56,7 +57,7 @@ DEFAULT_OCI_BASE="oci://ghcr.io/apache/solr-operator/helm"
 CHART_NAMES=(solr-operator solr)
 
 OPTIND=1
-while getopts hi:r:d:v:o:g:nc opt; do
+while getopts hi:r:d:v:o:c opt; do
     case $opt in
         h)
             show_help
@@ -71,10 +72,6 @@ while getopts hi:r:d:v:o:g:nc opt; do
         v)  VERSION=$OPTARG
             ;;
         o)  OCI_BASE=$OPTARG
-            ;;
-        g)  GPG_KEY=$OPTARG
-            ;;
-        n)  NO_SIGN=true
             ;;
         c)  CREATE=true
             ;;
@@ -111,6 +108,9 @@ if [[ ! -x "${YQ}" ]]; then
   echo "yq was not found at ${YQ}. Run 'make yq' first, or set the YQ env var." >&2 && exit 1
 fi
 HELM="${HELM:-helm}"
+# Helm writes lists without indenting them under their key, and yq indents them unless told not to.
+# Writing the index the same way keeps an update's diff down to the entries that actually changed.
+YQ_WRITE=("${YQ}" --yaml-compact-seq-indent)
 
 sha512() {
   if command -v sha512sum >/dev/null 2>&1; then
@@ -168,7 +168,7 @@ fi
 # can only produce HTTP urls. Helm resolves an oci:// url with a tag through its OCI getter.
 NEW_INDEX="${TMP_DIR}/charts/index.yaml"
 "${HELM}" repo index "${TMP_DIR}/charts"
-OCI_BASE="${OCI_BASE}" "${YQ}" -i \
+OCI_BASE="${OCI_BASE}" "${YQ_WRITE[@]}" -i \
   '.entries[][] |= (.urls = [strenv(OCI_BASE) + "/" + .name + ":" + .version])' "${NEW_INDEX}"
 
 # Guard against indexing a chart whose digest does not match the tarball that was verified.
@@ -182,7 +182,7 @@ done < <("${YQ}" '.entries[][] | [.name, .version, .digest] | @tsv' "${NEW_INDEX
 # Start from the existing index, dropping its comments (the license header is re-added below).
 WORK_INDEX="${TMP_DIR}/index.yaml"
 if [[ -f "${INDEX_FILE}" ]]; then
-  "${YQ}" '... comments=""' "${INDEX_FILE}" > "${WORK_INDEX}"
+  "${YQ_WRITE[@]}" '... comments=""' "${INDEX_FILE}" > "${WORK_INDEX}"
 else
   echo "Creating a new index at ${INDEX_FILE}"
   printf 'apiVersion: v1\nentries: {}\n' > "${WORK_INDEX}"
@@ -200,14 +200,14 @@ while IFS=$'\t' read -r name version; do
       exit 1
     fi
     echo "Replacing ${name} ${version}, keeping its original created timestamp"
-    "${YQ}" -i '
+    "${YQ_WRITE[@]}" -i '
       (.entries[strenv(N)][] | select(.version == strenv(V))) |=
         (load(strenv(NEW)).entries[strenv(N)][] | select(.version == strenv(V))) * {"created": .created}
     ' "${WORK_INDEX}"
   else
     echo "Adding ${name} ${version}"
     # New releases are prepended, so the index stays newest-first. Helm sorts on load anyway.
-    "${YQ}" -i '
+    "${YQ_WRITE[@]}" -i '
       .entries[strenv(N)] = (
         [load(strenv(NEW)).entries[strenv(N)][] | select(.version == strenv(V))] + (.entries[strenv(N)] // [])
       )
@@ -216,7 +216,7 @@ while IFS=$'\t' read -r name version; do
   unset N V NEW
 done < <("${YQ}" '.entries[][] | [.name, .version] | @tsv' "${NEW_INDEX}")
 
-GENERATED="$(date -u +%Y-%m-%dT%H:%M:%S.000000000Z)" "${YQ}" -i '.generated = strenv(GENERATED)' "${WORK_INDEX}"
+GENERATED="$(date -u +%Y-%m-%dT%H:%M:%S.000000000Z)" "${YQ_WRITE[@]}" -i '.generated = strenv(GENERATED)' "${WORK_INDEX}"
 
 mkdir -p "$(dirname "${INDEX_FILE}")"
 {
@@ -225,18 +225,3 @@ mkdir -p "$(dirname "${INDEX_FILE}")"
   cat "${WORK_INDEX}"
 } > "${INDEX_FILE}"
 echo "Wrote ${INDEX_FILE}"
-
-if [[ "${NO_SIGN:-}" != "true" ]]; then
-  GPG_USER=()
-  if [[ -n "${GPG_KEY:-}" ]]; then
-    GPG_USER=(-u "${GPG_KEY}")
-  fi
-  (
-    cd "$(dirname "${INDEX_FILE}")"
-    index_name="$(basename "${INDEX_FILE}")"
-    rm -f "${index_name}.asc"
-    gpg ${GPG_USER[@]+"${GPG_USER[@]}"} --pinentry-mode loopback -ab "${index_name}"
-    sha512 -b "${index_name}" > "${index_name}.sha512"
-  )
-  echo "Signed ${INDEX_FILE}, and wrote its checksum"
-fi
