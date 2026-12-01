@@ -65,9 +65,9 @@ if [[ -z "${ARTIFACTS_DIR:-}" ]]; then
   echo "Specify an base artifact directory -d, or through the ARTIFACTS_DIR env var" >&2 && exit 1
 fi
 
-GPG_USER=()
+GPG_KEY_PASS_THROUGH=()
 if [[ -n "${GPG_KEY:-}" ]]; then
-  GPG_USER=(-u "${GPG_KEY}")
+  GPG_KEY_PASS_THROUGH=(-g "${GPG_KEY}")
 fi
 APACHE_ID_PASS_THROUGH=()
 if [[ -n "${APACHE_ID:-}" ]]; then
@@ -78,7 +78,7 @@ echo "Setting up Solr Operator ${VERSION} release artifacts at '${ARTIFACTS_DIR}
 
 ./hack/release/artifacts/bundle_source.sh -d "${ARTIFACTS_DIR}" -v "${VERSION}"
 ./hack/release/artifacts/create_crds.sh -d "${ARTIFACTS_DIR}" -v "${VERSION}"
-./hack/release/artifacts/build_helm.sh -d "${ARTIFACTS_DIR}" -v "${VERSION}" "${APACHE_ID_PASS_THROUGH[@]}"
+./hack/release/artifacts/build_helm.sh -d "${ARTIFACTS_DIR}" -v "${VERSION}" "${APACHE_ID_PASS_THROUGH[@]}" "${GPG_KEY_PASS_THROUGH[@]}"
 
 # Generate signature and checksum for every file
 (

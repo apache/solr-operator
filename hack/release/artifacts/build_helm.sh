@@ -23,25 +23,28 @@ set -u
 
 show_help() {
 cat << EOF
-Usage: ./hack/release/artifacts/build_helm.sh [-h] [-v VERSION] [-a APACHE_ID] -d ARTIFACTS_DIR
+Usage: ./hack/release/artifacts/build_helm.sh [-h] [-v VERSION] [-g GPG_KEY] [-a APACHE_ID] -d ARTIFACTS_DIR
 
 Build the helm chart & repo.
 
     -h  Display this help and exit
     -v  Version of the Solr Operator (Optional, will default to project version)
     -d  Base directory of the staged artifacts.
+    -g  GPG Key to sign the helm chart with (Optional, defaults to the key of APACHE_ID@apache.org)
     -a  Apache ID, to find the GPG key when signing the helm chart (Optional)
 EOF
 }
 
 OPTIND=1
-while getopts hv:d:a: opt; do
+while getopts hv:g:d:a: opt; do
     case $opt in
         h)
             show_help
             exit 0
             ;;
         v)  VERSION=$OPTARG
+            ;;
+        g)  GPG_KEY=$OPTARG
             ;;
         a)  APACHE_ID=$OPTARG
             ;;
@@ -72,13 +75,15 @@ rm -rf "${HELM_RELEASE_DIR}"/*
 # Package and Index the helm charts
 
 SIGNING_INFO=()
-CREATED_SECURE_RING=false
-SECURE_RING_FILE=~/.gnupg/secring.gpg
 if [[ -n "${APACHE_ID:-}" ]]; then
-  # First generate the temporary secret key ring
-  if [[ ! -f "${SECURE_RING_FILE}" ]]; then
-    gpg --export-secret-keys >"${SECURE_RING_FILE}"
-    CREATED_SECURE_RING=true
+  # Helm cannot read the gpg-agent keybox, so export only the signing key (the "!" excludes subkeys)
+  # into a temporary legacy keyring. The export uses the passphrase cached by gpg-agent, if any.
+  SECURE_RING_DIR=$(mktemp -d)
+  trap 'rm -rf "${SECURE_RING_DIR}"' EXIT
+  SECURE_RING_FILE="${SECURE_RING_DIR}/secring.gpg"
+  gpg --export-secret-keys "${GPG_KEY:-${APACHE_ID}@apache.org}!" >"${SECURE_RING_FILE}"
+  if [[ ! -s "${SECURE_RING_FILE}" ]]; then
+    echo "Could not export the secret signing key '${GPG_KEY:-${APACHE_ID}@apache.org}' for helm" >&2 && exit 1
   fi
 
   SIGNING_INFO=(--sign --key "${APACHE_ID}@apache.org" --keyring "${SECURE_RING_FILE}")
@@ -87,11 +92,6 @@ fi
 
 helm package -u helm/solr-operator --app-version "${VERSION}" --version "${VERSION#v}" -d "${HELM_RELEASE_DIR}" "${SIGNING_INFO[@]}"
 helm package -u helm/solr --version "${VERSION#v}" -d "${HELM_RELEASE_DIR}" "${SIGNING_INFO[@]}"
-
-if [[ "${CREATED_SECURE_RING}" = true ]]; then
-  # Remove the temporary secret key ring
-  rm "${SECURE_RING_FILE}"
-fi
 
 helm repo index "${HELM_RELEASE_DIR}"
 
