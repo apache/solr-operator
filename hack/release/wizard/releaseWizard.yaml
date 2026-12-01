@@ -1383,20 +1383,20 @@ groups:
       signatures, and adds entries for them to the index, pointing at:
         - oci://ghcr.io/apache/solr-operator/helm/solr-operator:{{ release_version[1:] }}
         - oci://ghcr.io/apache/solr-operator/helm/solr:{{ release_version[1:] }}
-      It then signs the index, and writes its checksum.
+      The index is not signed: Helm never checks a signature on a repository index, and the
+      charts' own provenance (.prov) files, which 'helm install --verify' checks, are on ghcr.io.
     commands: !Commands
       root_folder: '{{ git_checkout_folder }}'
       confirm_each_command: false
       commands_text: |
         This will add the new release to the website's Helm repository index.
-        You will be prompted for your GPG Key passphrase, to sign the index.yaml.
       commands:
         - !Command
           cmd: git checkout {{ release_version }} && make yq
           comment: The index script and yq come from the release tag
           tee: true
         - !Command
-          cmd: ./hack/release/upload/update_helm_index.sh -g "{{ gpg_key | default("<gpg_key_id>", True) }}" -r "{{ dist_release_url }}" -i "{{ helm_index_file }}"
+          cmd: ./hack/release/upload/update_helm_index.sh -r "{{ dist_release_url }}" -i "{{ helm_index_file }}"
           logfile: update_helm_index.log
           tee: true
         - !Command
