@@ -118,7 +118,7 @@ annotations:
         - name: Github PR
           url: https://github.com/apache/solr-operator/pull/804
     - kind: added
-      description: Ability to set the `enableServiceLinks` field on pods. 
+      description: Ability to set the `enableServiceLinks` field on pods.
       links:
         - name: Github PR
           url: https://github.com/apache/solr-operator/pull/790
