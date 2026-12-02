@@ -229,10 +229,13 @@ groups:
       * svn
       * asciidoctor (to generate HTML version)
       * gnu tar (install separately if on OSX)
-      * docker
+      * docker (to build and run the smoke tests locally)
       * yq
       * helm v3
       * kubectl
+
+      You do not need push access to Docker Hub. The RC and release Docker images are built and
+      published by GitHub Actions, from the branch and tag that you push.
 
       You should also set the $EDITOR environment variable, else we'll fallback to
       `vi` on Linux and `notepad.exe` on Windows, and you don't want that :)
@@ -712,7 +715,9 @@ groups:
       If you want to test with local changes, either change the git repo you are using in the release wizard
       or uncomment the command to remove local changes below.
 
-      This will issue a final commit (that sets the release version throughout the repo), but that commit will not be pushed until the release vote is successful.
+      This will issue a final commit (that sets the release version throughout the repo), but that commit will not be pushed
+      to the release branch until the release vote is successful. Instead, after the smoke test, it is pushed to its own RC branch,
+      from which GitHub Actions builds the RC Docker image. Once the vote passes, the release branch is fast-forwarded to this same commit.
       This final commit ID is integral to the release, so it's ABSOLUTELY NECESSARY to make sure that no commits are pushed to the release branch "{{ release_branch }}"
       until the Release Candidate either succeeds or fails.
 
@@ -777,7 +782,7 @@ groups:
         logfile: set_signing_key.log
         tee: true
       - !Command
-        cmd: git commit -am "Solr Operator {{ release_version }} Release"
+        cmd: git commit -am "{{ release_commit_title }}"
         comment: "We are only committing with the new version, we will not push to the release branch until after the vote has succeeded."
         logfile: commit.log
         stdout: true
@@ -809,22 +814,62 @@ groups:
         logfile: smoketest.log
         tee: true
   - !Todo
-    id: upload_rc_docker_image
-    title: Build multi-arch RC Docker image & Upload
+    id: push_rc_branch
+    title: Push the RC branch
+    description: |-
+      The release commit is not pushed to the release branch "{{ release_branch }}" until the vote has passed.
+      Instead, it is pushed to its own RC branch "{{ rc_branch }}", so that it is public for voters to review,
+      and so that GitHub Actions can build and publish the RC Docker image from it.
+
+      Only the release commit {{ build_rc.git_rev | default("<git_rev>", True) }} is pushed, whatever is currently checked out.
+      Never push anything else to this branch.
+
+      This step can be re-run, by first setting it to 'not completed'. That is needed if you re-run "Build the release candidate"
+      for this same RC before the vote, since that makes a new release commit:
+        * If "{{ rc_branch }}" is already at the release commit, nothing is pushed.
+        * If it is at a different commit, you will be asked whether to overwrite it. Overwriting the RC branch also makes
+          GitHub Actions rebuild and overwrite the RC Docker image.
+      Once the vote has been initiated, the RC branch can no longer be overwritten. If the release candidate needs changes
+      after that, start a new RC, which will use a new RC branch.
     depends: smoke_tester
+    function: push_rc_branch
+  - !Todo
+    id: check_rc_docker_image
+    title: Check the RC Docker image built by GitHub Actions
+    depends: push_rc_branch
     vars:
       docker_image: 'apache/solr-operator:{{ release_version }}-rc{{ rc_number }}'
+      workflow_url: https://github.com/apache/solr-operator/actions/workflows/publish-docker-image.yaml
+    description: |-
+      Pushing the RC branch "{{ rc_branch }}" triggers the "Publish Docker Image" GitHub Actions workflow,
+      which builds the multi-architecture (linux/amd64 and linux/arm64) RC Docker image and pushes it to Docker Hub as:
+        {{ docker_image }}
+
+      1. Open the workflow and find the run for the RC branch:
+         {{ workflow_url }}
+
+      2. Wait for the run to succeed. Before publishing, it checks that the commit has version {{ release_version }} with no suffix.
+         If the RC branch was overwritten, the RC image is overwritten too, and the run summary shows the digest it replaced. After publishing, it pulls the image back anonymously for each platform,
+         and checks the version and Git SHA ({{ build_rc.git_sha | default("<git_sha>", True) }}) that the operator reports.
+         The run summary shows the published image and its digest.
+
+      If the run fails, read its logs. A failure from a problem in GitHub Actions or Docker Hub can be fixed by
+      re-running the failed job. A failure because of the release commit itself means a re-spin of the release candidate.
+      If the Docker Hub credentials are missing, ask ASF Infra to make DOCKERHUB_USER and DOCKERHUB_TOKEN available
+      to the apache/solr-operator repository.
+
+      The staged artifacts are smoke tested against this published image in the "Verify staged artifacts" step.
     commands: !Commands
       root_folder: '{{ git_checkout_folder }}'
-      commands_text: Build a multi-architecture docker image and upload to DockerHub
+      commands_text: Once the workflow has succeeded, check that the image is published for both platforms
       commands:
-        - !Command
-          cmd: docker buildx create --use
-          tee: true
-        - !Command
-          cmd: docker buildx build --pull --push --platform "linux/amd64,linux/arm64" --build-arg GIT_SHA={{ build_rc.git_sha | default("<git_sha>", True) }} --build-arg VERSION={{ release_version }}-rc{{ rc_number }} --build-arg DOCS_VERSION={{ release_version_major }}_{{ release_version_minor }} . --tag {{ docker_image }} -f ./build/Dockerfile
-          logfile: rc_docker_upload.log
-          tee: true
+      - !Command
+        cmd: docker buildx imagetools inspect {{ docker_image }}
+        logfile: rc_docker_image.log
+        tee: true
+    links:
+    - https://github.com/apache/solr-operator/actions/workflows/publish-docker-image.yaml
+    - https://hub.docker.com/r/apache/solr-operator/tags
   - !Todo
     id: import_svn
     title: Import artifacts into SVN
@@ -846,9 +891,12 @@ groups:
     id: verify_staged
     title: Verify staged artifacts
     description: |
-      A lightweight smoke testing which downloads the artifacts from stage 
+      A lightweight smoke testing which downloads the artifacts from stage
       area and checks hash and signatures, but does not re-run all tests.
-    depends: import_svn
+      This also pulls and tests the RC Docker image published by GitHub Actions.
+    depends:
+    - import_svn
+    - check_rc_docker_image
     vars:
       dist_url: https://dist.apache.org/repos/dist/dev/solr/solr-operator/{{ build_rc.rc_folder | default("<rc_folder>", True) }}
       docker_image: 'apache/solr-operator:{{ release_version }}-rc{{ rc_number }}'
@@ -894,6 +942,9 @@ groups:
 
       The RC Docker image can be found at:
         apache/solr-operator:{{ release_version }}-rc{{ rc_number }}
+
+      The release candidate was built from commit {{ build_rc.git_rev | default("<git_rev>", True) }}, on the RC branch:
+        https://github.com/apache/solr-operator/tree/{{ rc_branch }}
 
       The RC Helm repo can be added with:
         helm repo add apache-solr-rc https://dist.apache.org/repos/dist/dev/solr/solr-operator/{{ build_rc.rc_folder | default("<rc_folder>", True) }}/helm-charts
@@ -1020,7 +1071,12 @@ groups:
         a re-spin.
         
         {% endif %}
-        {%- endif %}
+        {%- else -%}
+        The vote has failed. Fix the problems, then choose "Abort RC{{ rc_number }} and start a new RC{{ rc_number + 1 }}" in the main menu.
+        That will offer to remove the RC from svn, and to delete the RC branch {{ rc_branch }}, which makes
+        GitHub Actions delete the RC Docker image apache/solr-operator:{{ release_version }}-rc{{ rc_number }}.
+
+        {% endif %}
         {{ end_vote_result(plus_binding,plus_other,zero,minus) }}
     links:
     - https://www.apache.org/foundation/voting.html
@@ -1031,13 +1087,43 @@ groups:
   todos:
   - !Todo
     id: tag_release
-    title: Tag the release
-    description: Tag the release from the same revision from which the passing release candidate's was built
+    title: Add the release commit to the release branch, and tag the release
+    description: |-
+      The release commit {{ build_rc.git_rev | default("<git_rev>", True) }} that the passing release candidate was built from,
+      currently on the RC branch "{{ rc_branch }}", is added to the release branch "{{ release_branch }}" and tagged as the release.
+
+      The release branch is fast-forwarded to the release commit, which keeps the commit itself, and so its ID, unchanged.
+      This works because the release commit's parent is the head of "{{ release_branch }}", which must not have changed during the vote.
+      If the fast-forward is refused, then commits were pushed to "{{ release_branch }}" after the release candidate was built.
+      Do NOT merge or rebase in that case, since the release must be the exact commit that was voted on. Stop and ask on the dev list for help.
+
+      Pushing the tag triggers the "Publish Docker Image" GitHub Actions workflow, which builds the release Docker image.
+      That workflow refuses to publish a tag whose commit is not on "{{ release_branch }}", so the release branch is pushed first.
     commands: !Commands
       root_folder: '{{ git_checkout_folder }}'
-      commands_text: This will tag the release in git
+      commands_text: This will add the release commit to the release branch, and tag the release in git
       logs_prefix: tag_release
       commands:
+      - !Command
+        cmd: git fetch origin {{ release_branch }} {{ rc_branch }}
+        logfile: git_fetch.log
+        tee: true
+      - !Command
+        cmd: git checkout {{ release_branch }}
+        tee: true
+      - !Command
+        cmd: git reset --hard origin/{{ release_branch }}
+        comment: Start from the release branch as it is on the remote.
+        tee: true
+      - !Command
+        cmd: git merge --ff-only {{ build_rc.git_rev | default("<git_rev>", True) }}
+        comment: Fast-forward the release branch to the release commit. This fails, rather than creating a new commit, if a fast-forward is not possible.
+        logfile: git_ff_release_commit.log
+        tee: true
+      - !Command
+        cmd: git push origin {{ release_branch }}
+        logfile: git_push_release_commit.log
+        tee: true
       - !Command
         cmd: git tag -a {{ release_version }}  -m "Solr Operator {{ release_version }} release"  {{ build_rc.git_rev | default("<git_rev>", True) }}
         logfile: git_tag.log
@@ -1083,8 +1169,8 @@ groups:
         - !Command
           cmd: git push origin {{ release_branch }}
           comment: |
-            This will push both the release commit as well as the commit to increase version.
-            The release commit will correspond to the previously pushed tag.
+            This will push the commit to increase the version.
+            The release commit it is based on was already pushed, and corresponds to the release tag.
           logfile: push-release-next-version.log
   - !Todo
     id: svn_release_mv
@@ -1102,9 +1188,53 @@ groups:
         logfile: svn_mv_solr_operator.log
         tee: true
   - !Todo
+    id: publish_docker_image
+    title: Check the final release Docker image built by GitHub Actions
+    depends: tag_release
+    vars:
+      docker_image: 'apache/solr-operator:{{ release_version }}'
+      workflow_url: https://github.com/apache/solr-operator/actions/workflows/publish-docker-image.yaml
+    description: |-
+      Pushing the release tag "{{ release_version }}" triggers the "Publish Docker Image" GitHub Actions workflow,
+      which builds the multi-architecture (linux/amd64 and linux/arm64) release Docker image from the release commit
+      and pushes it to Docker Hub as:
+        {{ docker_image }}
+
+      1. Open the workflow and find the run for the tag {{ release_version }}:
+         {{ workflow_url }}
+
+      2. Wait for the run to succeed. Before publishing, it checks that the tag's commit has version {{ release_version }}
+         with no suffix, that the commit is on "{{ release_branch }}", and that the image tag does not already exist.
+         After publishing, it pulls the image back anonymously for each platform, and checks the version and
+         Git SHA ({{ build_rc.git_sha | default("<git_sha>", True) }}) that the operator reports.
+         The run summary shows the published image and its digest.
+
+      If the run fails, read its logs. A failure from a problem in GitHub Actions or Docker Hub can be fixed by
+      re-running the failed job.
+    commands: !Commands
+      root_folder: '{{ git_checkout_folder }}'
+      confirm_each_command: false
+      commands_text: Once the workflow has succeeded, check the published image for yourself
+      commands:
+        - !Command
+          cmd: docker buildx imagetools inspect {{ docker_image }}
+          comment: Check that the image is published for both platforms
+          logfile: docker_image.log
+          tee: true
+        - !Command
+          cmd: ./hack/release/smoke_test/verify_docker.sh -p -v "{{ release_version }}" -s "{{ build_rc.git_sha | default("<git_sha>", True) }}" -i "{{ docker_image }}"
+          comment: Pull the image, and check its licenses and the version and Git SHA that the operator reports
+          logfile: verify_docker_image.log
+          tee: true
+    links:
+    - https://github.com/apache/solr-operator/actions/workflows/publish-docker-image.yaml
+    - https://hub.docker.com/r/apache/solr-operator/tags
+  - !Todo
     id: publish_helm_charts_oci
     title: Publish Helm charts to the OCI registry (GHCR)
-    depends: svn_release_mv
+    depends:
+    - svn_release_mv
+    - publish_docker_image
     vars:
       dist_release_url: https://dist.apache.org/repos/dist/release/solr/solr-operator/{{ release_version }}
       solr_operator_chart_url: '{{ dist_release_url }}/helm-charts/solr-operator-{{ release_version[1:] }}.tgz'
@@ -1159,12 +1289,12 @@ groups:
          ./hack/release/smoke_test/test_cluster.sh \
              -v "{{ release_version }}" \
              -l "{{ dist_release_url }}" \
-             -i "apache/solr-operator:{{ release_version }}-rc{{ rc_number }}" \
+             -i "apache/solr-operator:{{ release_version }}" \
              -g "{{ gpg_key | default("<gpg_key_id>", True) }}" \
              -o "oci://ghcr.io/apache/solr-operator/helm"
 
-         Note this uses the RC Docker image, since the final image is not pushed to Docker
-         Hub until a later step. The chart is what is under test here, not the image.
+         This uses the release Docker image, checked in the previous step, so it tests the
+         released charts together with the released image, as users will install them.
 
       Note: the workflow authenticates with the built-in GITHUB_TOKEN, so no secrets need
       to be configured. However, ghcr.io creates new packages as *private*. The very first
@@ -1174,49 +1304,23 @@ groups:
       - https://github.com/apache/solr-operator/actions/workflows/publish-helm-oci.yaml
       - https://dist.apache.org/repos/dist/release/solr/solr-operator/{{ release_version }}/helm-charts/
   - !Todo
-    id: publish_crds
-    title: Publish the staged CRDs
-    depends: svn_release_mv
-    vars:
-      dist_release_url: https://dist.apache.org/repos/dist/release/solr/solr-operator/{{ release_version }}
-      crds_release_url: https://nightlies.apache.org/solr/release/operator/crds
-    commands: !Commands
-      root_folder: '{{ git_checkout_folder }}'
-      confirm_each_command: false
-      commands_text: |
-        This will upload the staged CRDs to the release location in nightlies.apache.org.
-        You will be prompted for your Apache password in the beggining, to use when uploading.
-      commands:
-        - !Command
-          cmd: ./hack/release/upload/upload_crds.sh  -a "{{ gpg.apache_id | default('<apache_id>', True) }}" -c "{{ crds_release_url }}" -r "{{ dist_release_url }}" -v "{{ release_version }}"
-          logfile: upload_crds.log
-          tee: true
-  - !Todo
-    id: publish_docker_image
-    title: Publish the final release Docker image
-    depends: tag_release
-    vars:
-      rc_tag: '{{ release_version }}-rc{{ rc_number }}'
-    commands: !Commands
-      root_folder: '{{ git_checkout_folder }}'
-      confirm_each_command: false
-      commands_text: This will pull the RC Docker image, tag it as a release, and push the release image to DockerHub.
-      commands:
-        - !Command
-          cmd: git checkout {{ release_version }}
-          tee: true
-        - !Command
-          cmd: git clean -df && git checkout -- .
-          comment: Make sure checkout is clean and up to date
-          logfile: git_clean.log
-          tee: true
-        - !Command
-          cmd: docker buildx create --use
-          tee: true
-        - !Command
-          cmd: docker buildx build --pull --push --platform "linux/amd64,linux/arm64" --build-arg GIT_SHA={{ build_rc.git_sha | default("<git_sha>", True) }} --build-arg VERSION={{ release_version }} --build-arg DOCS_VERSION={{ release_version_major }}_{{ release_version_minor }} . --tag apache/solr-operator:{{ release_version }} -f ./build/Dockerfile
-          tee: true
-          logfile: docker_upload.log
+    id: delete_rc_branches
+    title: Delete the RC branches and RC Docker images
+    depends: publish_docker_image
+    description: |-
+      The RC branches of {{ release_version }} are not needed anymore. The release commit is on "{{ release_branch }}" and
+      tagged as {{ release_version }}, and the release Docker image has been published.
+
+      Every RC branch of {{ release_version }} that is still on origin is deleted, including those of earlier, failed RCs.
+      Deleting an RC branch triggers the "Delete RC Docker Image" GitHub Actions workflow, which deletes its RC Docker
+      image (e.g. apache/solr-operator:{{ release_version }}-rc{{ rc_number }}) from Docker Hub.
+
+      Afterwards, check that a run of the workflow succeeded for each deleted RC branch. If an RC Docker image was left
+      behind, e.g. because its RC branch was deleted by hand, run the workflow manually with the RC image tag as input.
+    function: delete_rc_branches
+    links:
+    - https://github.com/apache/solr-operator/actions/workflows/delete-rc-docker-image.yaml
+    - https://hub.docker.com/r/apache/solr-operator/tags
   - !Todo
     id: check_distribution_directory
     depends: svn_release_mv
