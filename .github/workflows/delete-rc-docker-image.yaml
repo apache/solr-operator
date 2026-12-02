@@ -40,8 +40,10 @@ on:
 permissions:
   contents: read
 
+# The same group as the "Publish Docker Image" workflow uses for this image (the RC branch name), so an RC image is never
+# deleted while it is still being published, and then recreated by that publishing run.
 concurrency:
-  group: delete-rc-docker-image-${{ github.event.ref || inputs.rc-image-tag }}
+  group: docker-image-${{ github.event.ref || format('rc/{0}', inputs.rc-image-tag) }}
   cancel-in-progress: false
 
 env:

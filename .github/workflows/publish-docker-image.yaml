@@ -26,9 +26,14 @@ name: Publish Docker Image
 #     The release wizard pushes this tag once the vote has passed, on that same release commit.
 #
 # Both are built from the exact commit pushed, so the Git SHA in the image is the release commit's.
-# Release images are never overwritten: if the release image tag already exists the run fails.
-# RC images are overwritten when their RC branch is (force) pushed again, which the release wizard only allows before the
-# vote on that RC has started. Voters' smoke tests check the Git SHA in the image, so they would catch a mismatched image.
+#
+# A run only publishes while its branch or tag still points at the commit it was started for, so an obsolete run, e.g. a
+# re-run after the RC branch was overwritten or deleted, publishes nothing.
+# If the image tag already exists and was built from this same commit, the run only verifies it. This makes a re-run of a
+# run whose verification failed safe, and means a re-run never replaces an image that may already be under vote.
+# Release images are never replaced by an image built from a different commit: the run fails instead.
+# RC images are replaced by one built from a different commit only when their RC branch was deliberately overwritten,
+# which the release wizard only allows before the vote on that RC has started.
 
 on:
   push:
@@ -40,9 +45,10 @@ on:
 permissions:
   contents: read
 
-# Two runs for the same ref must never race to push the same image tag.
+# Runs for the same image must never overlap. The "Delete RC Docker Image" workflow uses the same group, so an RC image is
+# never deleted while it is still being published, and then recreated by that publishing run.
 concurrency:
-  group: publish-docker-image-${{ github.ref }}
+  group: docker-image-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -50,8 +56,42 @@ env:
   PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
-  publish:
+  # Runs that are queued behind another run for the same image, or re-runs of old runs, may no longer be current.
+  current:
     if: ${{ !github.event.deleted }}
+    name: Check the ref still points at this commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      current: ${{ steps.check.outputs.current }}
+    steps:
+      - name: Check the ref still points at this commit
+        id: check
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # For an annotated tag, ls-remote lists both the tag object and the commit it points at (with ^{}).
+          if ! REMOTE="$(git ls-remote "${REPO_URL}" "${REF}" "${REF}^{}")"; then
+            echo "Error: could not look up ${REF}" >&2
+            exit 1
+          fi
+          if awk '{print $1}' <<< "${REMOTE}" | grep -qx "${SHA}"; then
+            echo "${REF} still points at ${SHA}"
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          elif [[ -z "${REMOTE}" ]]; then
+            echo "::warning::${REF} no longer exists, so its image is not published"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::${REF} has moved on from ${SHA}, so this run is obsolete and its image is not published"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: current
+    if: ${{ needs.current.outputs.current == 'true' }}
     name: Build & Publish Docker Image
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -131,35 +171,50 @@ jobs:
           fi
           echo "Commit ${GIT_REV} is on ${RELEASE_BRANCH}"
 
-      # A release image must never replace one that people may already have pulled. An RC image may be replaced,
-      # since the RC branch is only overwritten before the vote on it starts, but its previous digest is recorded.
+      # An image that was already built from this commit is only verified, never rebuilt: a rebuild is not identical (it
+      # pulls the base image again, and the binary records its build time), and the image may already be under vote.
+      # An image built from a different commit is never replaced for a release, and only replaced for an RC because its
+      # RC branch was overwritten (the run is current, so the branch points at this commit now).
       - name: Check whether the image tag already exists
         id: existing
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
+          GIT_SHA: ${{ steps.meta.outputs.git-sha }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
-          if OUTPUT="$(docker buildx imagetools inspect "${IMAGE}" --format '{{json .Manifest.Digest}}' 2>&1)"; then
-            if [[ "${REF_TYPE}" == "tag" ]]; then
-              echo "Error: ${IMAGE} already exists, and release images are never overwritten." >&2
+          if ! OUTPUT="$(docker buildx imagetools inspect "${IMAGE}" --format '{{json .Image}}' 2>&1)"; then
+            # Any other failure (e.g. Docker Hub being unreachable) must not be mistaken for the tag not existing.
+            if ! grep -qi "not found" <<< "${OUTPUT}"; then
+              echo "Error: could not check whether ${IMAGE} exists:" >&2
+              echo "${OUTPUT}" >&2
               exit 1
             fi
-            PREVIOUS_DIGEST="$(tr -d '"' <<< "${OUTPUT}")"
-            echo "::warning::${IMAGE} already exists (${PREVIOUS_DIGEST}), and will be overwritten with an image built from this RC branch"
-            echo "previous-digest=${PREVIOUS_DIGEST}" >> "$GITHUB_OUTPUT"
+            echo "${IMAGE} does not exist yet"
+            echo "action=publish" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Any other failure (e.g. Docker Hub being unreachable) must not be mistaken for the tag not existing.
-          if ! grep -qi "not found" <<< "${OUTPUT}"; then
-            echo "Error: could not check whether ${IMAGE} exists:" >&2
-            echo "${OUTPUT}" >&2
+
+          # .Image is the image config, or for a multi-platform image a map of platform to image config.
+          REVISIONS="$(jq -r 'if has("config") then [.] else [.[]] end
+            | map(.config.Labels["org.opencontainers.image.revision"] // "") | unique | join(" ")' <<< "${OUTPUT}")"
+          DIGEST="$(docker buildx imagetools inspect "${IMAGE}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if [[ "${REVISIONS}" == "${GIT_SHA}" ]]; then
+            echo "${IMAGE} (${DIGEST}) was already built from this commit, so it is only verified, not rebuilt"
+            echo "action=verify" >> "$GITHUB_OUTPUT"
+          elif [[ "${REF_TYPE}" == "tag" ]]; then
+            echo "Error: ${IMAGE} already exists, built from commit '${REVISIONS}' rather than ${GIT_SHA}," >&2
+            echo "       and release images are never replaced." >&2
             exit 1
+          else
+            echo "::warning::${IMAGE} (${DIGEST}) was built from commit '${REVISIONS}', and is replaced by an image built from this overwritten RC branch"
+            echo "action=publish" >> "$GITHUB_OUTPUT"
+            echo "previous-digest=${DIGEST}" >> "$GITHUB_OUTPUT"
           fi
-          echo "${IMAGE} does not exist yet"
 
       # DOCKERHUB_USER and DOCKERHUB_TOKEN are provided to the repository by ASF Infra.
       - name: Log in to Docker Hub
+        if: ${{ steps.existing.outputs.action == 'publish' }}
         env:
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -174,6 +229,7 @@ jobs:
       # The Docker CLI on the runner already includes buildx. The Dockerfile cross-compiles the binary, so the
       # images for every platform are built natively on this runner, without CPU emulation.
       - name: Build and push the image
+        if: ${{ steps.existing.outputs.action == 'publish' }}
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           IMAGE_TAG: ${{ steps.meta.outputs.image-tag }}
@@ -225,11 +281,16 @@ jobs:
           IMAGE: ${{ steps.meta.outputs.image }}
           GIT_REV: ${{ steps.meta.outputs.git-rev }}
           PREVIOUS_DIGEST: ${{ steps.existing.outputs.previous-digest }}
+          ACTION: ${{ steps.existing.outputs.action }}
         run: |
           set -euo pipefail
           DIGEST="$(docker buildx imagetools inspect "${IMAGE}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
           {
-            echo "## Docker image published"
+            if [[ "${ACTION}" == "verify" ]]; then
+              echo "## Docker image already published from this commit, verified"
+            else
+              echo "## Docker image published"
+            fi
             echo ""
             echo "| | |"
             echo "| --- | --- |"
