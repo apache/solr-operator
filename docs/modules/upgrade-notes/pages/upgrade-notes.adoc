@@ -221,6 +221,13 @@ _Note that the Helm chart version does not contain a `v` prefix, which the downl
 
 == Upgrade Warnings and Notes
 
+=== v0.11.0
+
+* *StatefulSets are recreated after a data PVC expansion*
++
+SolrClouds whose data PVCs were expanded with `v0.10.0` get their StatefulSet recreated once after the upgrade, so that pods added by a later scale-up get PVCs of the expanded size.
+The pods are not touched or restarted by this (like `kubectl delete statefulset --cascade=orphan`).
+
 === v0.10.0
 
 * *Solr 10 support, and Solr image tags must start with the Solr version*

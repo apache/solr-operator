@@ -73,6 +73,13 @@ annotations:
           url: https://github.com/apache/solr-operator/issues/799
         - name: Github PR
           url: https://github.com/apache/solr-operator/pull/854
+    - kind: fixed
+      description: A pod added by a scale-up after a data PVC expansion now gets a PVC of the expanded size. The operator recreates the StatefulSet, without touching its pods, to update its `volumeClaimTemplates`
+      links:
+        - name: GitHub Issue
+          url: https://github.com/apache/solr-operator/issues/927
+        - name: GitHub PR
+          url: https://github.com/apache/solr-operator/pull/931
   artifacthub.io/images: |
     - name: solr-operator
       image: apache/solr-operator:v0.11.0-prerelease

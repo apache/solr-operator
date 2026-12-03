@@ -20,6 +20,7 @@ package controllers
 import (
 	"context"
 	"crypto/md5"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"sort"
@@ -102,7 +103,8 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		if errors.IsNotFound(err) {
 			// Object not found, return.  Created objects are automatically garbage collected.
 			// For additional cleanup logic use finalizers.
-			return reconcile.Result{}, nil
+			instance.Name, instance.Namespace = req.Name, req.Namespace
+			return r.cleanupInterruptedStatefulSetRecreation(ctx, instance, logger)
 		}
 		// Error reading the object - requeue the req.
 		return reconcile.Result{}, err
@@ -124,6 +126,9 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// Owned resources are garbage collected, so a SolrCloud being deleted only needs its storage finalizer handled.
 	// This keeps e.g. a deleted providedConfigMap or an unsupported Solr version from blocking the deletion.
 	if !instance.DeletionTimestamp.IsZero() {
+		if result, recreateErr := r.cleanupInterruptedStatefulSetRecreation(ctx, instance, logger); recreateErr != nil || result.RequeueAfter > 0 {
+			return result, recreateErr
+		}
 		return r.reconcileStorageFinalizerForDeletion(ctx, instance, logger)
 	}
 
@@ -398,13 +403,22 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 		// Update or Create the StatefulSet
 		if err != nil && errors.IsNotFound(err) {
-			statefulSetLogger.Info("Creating StatefulSet")
-			if err = controllerutil.SetControllerReference(instance, expectedStatefulSet, r.Scheme); err == nil {
-				err = r.Create(ctx, expectedStatefulSet)
+			var restored bool
+			if restored, err = r.restoreStatefulSet(ctx, expectedStatefulSet.Name, expectedStatefulSet.Namespace, statefulSetLogger); err == nil && !restored {
+				statefulSetLogger.Info("Creating StatefulSet")
+				if err = controllerutil.SetControllerReference(instance, expectedStatefulSet, r.Scheme); err == nil {
+					err = r.Create(ctx, expectedStatefulSet)
+				}
 			}
 			// Wait for the next reconcile loop
 			statefulSet = nil
 		} else if err == nil {
+			if recreating, recreateErr := r.reconcileStatefulSetRecreation(ctx, instance, foundStatefulSet, statefulSetLogger); recreateErr != nil {
+				return requeueOrNot, recreateErr
+			} else if recreating {
+				updateRequeueAfter(&requeueOrNot, time.Second*5)
+				return requeueOrNot, nil
+			}
 			util.MaintainPreservedStatefulSetFields(expectedStatefulSet, foundStatefulSet)
 
 			// Check to see if the StatefulSet needs an update
@@ -428,6 +442,11 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			} else {
 				err = e
 			}
+		} else if recreating, recreateErr := r.reconcileStatefulSetRecreation(ctx, instance, statefulSet, logger); recreateErr != nil {
+			return requeueOrNot, recreateErr
+		} else if recreating {
+			updateRequeueAfter(&requeueOrNot, time.Second*5)
+			return requeueOrNot, nil
 		}
 	}
 	if err != nil {
@@ -1232,6 +1251,155 @@ func (r *SolrCloudReconciler) storageClassAllowsExpansion(ctx context.Context, c
 	}
 	allowed = storageClass.AllowVolumeExpansion != nil && *storageClass.AllowVolumeExpansion
 	return allowed, className, nil
+}
+
+// reconcileStatefulSetRecreation replaces the StatefulSet, keeping its pods, once the data PVCs have been expanded
+// beyond the size in its volumeClaimTemplates, which Kubernetes does not allow to be updated.
+// Otherwise pods added by a later scale-up would get PVCs of the original size.
+//
+// The StatefulSet is deleted with its dependents orphaned. A finalizer keeps it around until it is replaced,
+// so that nothing stored on it (e.g. the clusterOp annotations) is lost.
+func (r *SolrCloudReconciler) reconcileStatefulSetRecreation(ctx context.Context, instance *solrv1beta1.SolrCloud, statefulSet *appsv1.StatefulSet, logger logr.Logger) (inProgress bool, err error) {
+	if !statefulSet.DeletionTimestamp.IsZero() {
+		return true, r.finishStatefulSetRecreation(ctx, statefulSet, logger)
+	}
+	// A replacement that is still saved, has already been created
+	if configMap, _, e := r.getSavedStatefulSet(ctx, statefulSet.Name, statefulSet.Namespace); e != nil {
+		return false, e
+	} else if configMap != nil {
+		if err = client.IgnoreNotFound(r.Delete(ctx, configMap)); err != nil {
+			return false, err
+		}
+	}
+	newSize, isExpanded := util.ExpandedDataPvcSize(statefulSet)
+	if !isExpanded {
+		return false, nil
+	}
+	logger.Info("Recreating StatefulSet, keeping its pods, to use the expanded data PVC size for new pods", "size", newSize.String())
+	if controllerutil.AddFinalizer(statefulSet, util.SolrStatefulSetRecreateFinalizer) {
+		if err = r.Update(ctx, statefulSet); err != nil {
+			return true, err
+		}
+	}
+	r.Recorder.Eventf(instance, corev1.EventTypeNormal, "StatefulSetRecreated",
+		"Recreating the StatefulSet, keeping its pods, so that new pods get data PersistentVolumeClaims of the expanded size %s", newSize.String())
+	return true, r.Delete(ctx, statefulSet, client.PropagationPolicy(metav1.DeletePropagationOrphan), client.Preconditions{UID: &statefulSet.UID})
+}
+
+// finishStatefulSetRecreation replaces a StatefulSet that is being deleted for a recreation,
+// once its pods have been orphaned.
+//
+// The replacement is saved in a ConfigMap before the StatefulSet is released, so that it can
+// still be created, by restoreStatefulSet, if the operator is interrupted in between.
+func (r *SolrCloudReconciler) finishStatefulSetRecreation(ctx context.Context, statefulSet *appsv1.StatefulSet, logger logr.Logger) (err error) {
+	if !controllerutil.ContainsFinalizer(statefulSet, util.SolrStatefulSetRecreateFinalizer) || len(statefulSet.Finalizers) > 1 {
+		// Either the pods are yet to be orphaned, or this deletion was not started by the operator.
+		return nil
+	}
+	newStatefulSet := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            statefulSet.Name,
+			Namespace:       statefulSet.Namespace,
+			Labels:          statefulSet.Labels,
+			Annotations:     statefulSet.Annotations,
+			OwnerReferences: statefulSet.OwnerReferences,
+		},
+		Spec: *statefulSet.Spec.DeepCopy(),
+	}
+	if newSize, isExpanded := util.ExpandedDataPvcSize(statefulSet); isExpanded {
+		newStatefulSet.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: newSize}
+	}
+	var savedStatefulSet []byte
+	if savedStatefulSet, err = json.Marshal(newStatefulSet); err != nil {
+		return err
+	}
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            util.SavedStatefulSetConfigMapName(statefulSet.Name),
+			Namespace:       statefulSet.Namespace,
+			Labels:          statefulSet.Labels,
+			OwnerReferences: statefulSet.OwnerReferences,
+		},
+		Data: map[string]string{util.SavedStatefulSetConfigMapKey: string(savedStatefulSet)},
+	}
+	if err = r.Create(ctx, configMap); errors.IsAlreadyExists(err) {
+		err = r.Update(ctx, configMap)
+	}
+	if err != nil {
+		return err
+	}
+	// Removing the last finalizer deletes the StatefulSet
+	controllerutil.RemoveFinalizer(statefulSet, util.SolrStatefulSetRecreateFinalizer)
+	if err = r.Update(ctx, statefulSet); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	_, err = r.restoreStatefulSet(ctx, statefulSet.Name, statefulSet.Namespace, logger)
+	return err
+}
+
+// restoreStatefulSet creates the StatefulSet that was saved by an interrupted recreation, if there is one.
+func (r *SolrCloudReconciler) restoreStatefulSet(ctx context.Context, name string, namespace string, logger logr.Logger) (restored bool, err error) {
+	configMap, statefulSet, err := r.getSavedStatefulSet(ctx, name, namespace)
+	if err != nil || statefulSet == nil {
+		return false, err
+	}
+	logger.Info("Creating the StatefulSet that replaces the one deleted for a recreation", "statefulSet", name)
+	if err = r.Create(ctx, statefulSet); err != nil && !errors.IsAlreadyExists(err) {
+		return false, err
+	}
+	return true, client.IgnoreNotFound(r.Delete(ctx, configMap))
+}
+
+func (r *SolrCloudReconciler) getSavedStatefulSet(ctx context.Context, name string, namespace string) (configMap *corev1.ConfigMap, statefulSet *appsv1.StatefulSet, err error) {
+	configMap = &corev1.ConfigMap{}
+	if err = r.Get(ctx, types.NamespacedName{Name: util.SavedStatefulSetConfigMapName(name), Namespace: namespace}, configMap); err != nil {
+		return nil, nil, client.IgnoreNotFound(err)
+	}
+	statefulSet = &appsv1.StatefulSet{}
+	err = json.Unmarshal([]byte(configMap.Data[util.SavedStatefulSetConfigMapKey]), statefulSet)
+	return
+}
+
+// cleanupInterruptedStatefulSetRecreation handles a SolrCloud that is deleted while its StatefulSet is being recreated.
+// The StatefulSet is not replaced. It is released, and the pods that it orphaned are deleted,
+// since they are no longer garbage collected with the SolrCloud.
+func (r *SolrCloudReconciler) cleanupInterruptedStatefulSetRecreation(ctx context.Context, instance *solrv1beta1.SolrCloud, logger logr.Logger) (reconcile.Result, error) {
+	statefulSet := &appsv1.StatefulSet{}
+	if err := r.Get(ctx, types.NamespacedName{Name: instance.StatefulSetName(), Namespace: instance.Namespace}, statefulSet); err == nil {
+		if statefulSet.DeletionTimestamp.IsZero() || !controllerutil.ContainsFinalizer(statefulSet, util.SolrStatefulSetRecreateFinalizer) {
+			return reconcile.Result{}, nil
+		}
+		if len(statefulSet.Finalizers) > 1 {
+			// Wait for the pods to be orphaned, so that all of them are found below
+			return reconcile.Result{RequeueAfter: time.Second * 5}, nil
+		}
+		controllerutil.RemoveFinalizer(statefulSet, util.SolrStatefulSetRecreateFinalizer)
+		if err = r.Update(ctx, statefulSet); err != nil {
+			return reconcile.Result{}, err
+		}
+	} else if !errors.IsNotFound(err) {
+		return reconcile.Result{}, err
+	} else {
+		var configMap *corev1.ConfigMap
+		if configMap, statefulSet, err = r.getSavedStatefulSet(ctx, instance.StatefulSetName(), instance.Namespace); err != nil || statefulSet == nil {
+			return reconcile.Result{}, err
+		} else if err = r.Delete(ctx, configMap); client.IgnoreNotFound(err) != nil {
+			return reconcile.Result{}, err
+		}
+	}
+	logger.Info("Deleting the pods orphaned by an interrupted StatefulSet recreation", "statefulSet", statefulSet.Name)
+	podList := &corev1.PodList{}
+	if err := r.List(ctx, podList, client.InNamespace(instance.Namespace), client.MatchingLabels(statefulSet.Spec.Selector.MatchLabels)); err != nil {
+		return reconcile.Result{}, err
+	}
+	for i := range podList.Items {
+		if metav1.GetControllerOf(&podList.Items[i]) == nil {
+			if err := r.Delete(ctx, &podList.Items[i]); client.IgnoreNotFound(err) != nil {
+				return reconcile.Result{}, err
+			}
+		}
+	}
+	return reconcile.Result{}, nil
 }
 
 // Logic derived from:
