@@ -748,8 +748,6 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return requeueOrNot, err
 }
 
-// cleanupUnconfiguredServices remove services that are no longer defined by the SolrCloud resource, and no longer in use by pods.
-// This does not currently include removing per-node services that are no longer in use because the SolrCloud has been scaled down.
 // rejectPodPortChange stops the reconcile when podPort differs from the port the existing pods listen on. Changing it is
 // not supported: the Solr nodes would register under new node names, so the operator would no longer find their
 // replicas, and would restart the pods without migrating them first.
@@ -772,6 +770,8 @@ func (r *SolrCloudReconciler) rejectPodPortChange(ctx context.Context, logger lo
 	return true, nil
 }
 
+// cleanupUnconfiguredServices remove services that are no longer defined by the SolrCloud resource, and no longer in use by pods.
+// This does not currently include removing per-node services that are no longer in use because the SolrCloud has been scaled down.
 func (r *SolrCloudReconciler) cleanupUnconfiguredServices(ctx context.Context, solrCloud *solrv1beta1.SolrCloud, podList []corev1.Pod, logger logr.Logger) (err error) {
 	var onlyServiceTypeInUse string
 	if solrCloud.UsesHeadlessService() {
