@@ -54,7 +54,7 @@ GO_LICENSES_ENV=GOOS=linux GOARCH=amd64
 LICENSE_REPORT_TEMPLATE=hack/licenses/dependency_licenses.csv.tmpl
 GINKGO_VERSION = $(shell cat go.mod | grep 'github.com/onsi/ginkgo' | sed 's/.*\(v.*\)$$/\1/g')
 KIND_VERSION=v0.33.0
-YQ_VERSION=v4.54.1
+YQ_VERSION=v4.54.3
 CONTROLLER_RUNTIME_VERSION = $(shell cat go.mod | grep 'sigs.k8s.io/controller-runtime' | sed 's/.*\(v\(.*\)\.[^.]*\)$$/\2/g')
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 ENVTEST_K8S_VERSION ?= 1.37.0
@@ -303,6 +303,12 @@ check-mod: ## Ensure the go mod files are up-to-date
 .PHONY: check-helm
 check-helm: ## Ensure the helm charts lint successfully and can be read by ArtifactHub
 	helm lint helm/*
+	@# A line ending in whitespace, e.g. in the artifacthub.io/changes changelog, cannot be written as a YAML
+	@# block scalar, so the Helm repository index would hold that annotation as a long quoted string instead.
+	@if grep -n -E '[[:space:]]+$$' helm/*/Chart.yaml; then \
+		echo "The lines above, in the charts' Chart.yaml files, end in whitespace. Please remove it." >&2; \
+		exit 1; \
+	fi
 	# Check that the ArtifactHub Metadata is correct
 	docker run --rm --name artifact-hub-check -v "${PWD}/helm:/etc/helm" artifacthub/ah ah lint -k helm -p /etc/helm
 
