@@ -18,6 +18,7 @@
 package util
 
 import (
+	"fmt"
 	solr "github.com/apache/solr-operator/api/v1beta1"
 	"github.com/apache/solr-operator/controllers/util/solr_api"
 	"github.com/stretchr/testify/assert"
@@ -122,7 +123,7 @@ func TestPickPodsToUpgrade(t *testing.T) {
 	maxshardReplicasUnavailable = intstr.FromInt(2)
 	podsToUpgradeDetailed = pickPodsToUpdate(solrCloud, allPods, testDownClusterState, 6, log)
 	podsToUpgrade = getPodNames(podsToUpgradeDetailed)
-	assert.ElementsMatch(t, []string{"foo-solrcloud-2", "foo-solrcloud-3", "foo-solrcloud-4", "foo-solrcloud-6"}, podsToUpgrade, "Incorrect set of next pods to upgrade.")
+	assert.ElementsMatch(t, []string{"foo-solrcloud-2", "foo-solrcloud-4", "foo-solrcloud-6"}, podsToUpgrade, "Incorrect set of next pods to upgrade. foo-solrcloud-3 holds the last active TLOG replica of col1|shard1.")
 
 	/*
 		Test upgrades with replicas in recovery (which are treated as "active" when calculating how many nodes can be taken down) and a non-live node.
@@ -144,7 +145,7 @@ func TestPickPodsToUpgrade(t *testing.T) {
 	testRecoveringClusterState = findSolrNodeContents(testRecoveringClusterStatus, overseerLeader, GetAllManagedSolrNodeNames(solrCloud))
 	maxshardReplicasUnavailable = intstr.FromInt(2)
 	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, allPods, testRecoveringClusterState, 6, log))
-	assert.ElementsMatch(t, []string{"foo-solrcloud-2", "foo-solrcloud-3", "foo-solrcloud-4", "foo-solrcloud-6"}, podsToUpgrade, "Incorrect set of next pods to upgrade. More nodes should be upgraded when maxShardReplicasDown=2")
+	assert.ElementsMatch(t, []string{"foo-solrcloud-2", "foo-solrcloud-4", "foo-solrcloud-6"}, podsToUpgrade, "Incorrect set of next pods to upgrade. More nodes should be upgraded when maxShardReplicasDown=2, except foo-solrcloud-3 which holds the last active TLOG replica of col1|shard1")
 
 	// The overseer should be upgraded when given enough leeway
 	testDownClusterState = findSolrNodeContents(testDownClusterStatus, overseerLeader, GetAllManagedSolrNodeNames(solrCloud))
@@ -233,14 +234,100 @@ func TestPickPodsToUpgrade(t *testing.T) {
 	testHealthyClusterState = findSolrNodeContents(testHealthyClusterStatus, overseerLeader, GetAllManagedSolrNodeNames(solrCloud))
 	maxshardReplicasUnavailable = intstr.FromInt(2)
 	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, someScheduledForDeletionPods, testHealthyClusterState, 6, log))
-	assert.ElementsMatch(t, []string{"foo-solrcloud-1", "foo-solrcloud-3"}, podsToUpgrade, "Incorrect set of next pods to upgrade. More nodes should be upgraded when maxShardReplicasDown=2")
+	assert.ElementsMatch(t, []string{"foo-solrcloud-1"}, podsToUpgrade, "Incorrect set of next pods to upgrade. More nodes should be upgraded when maxShardReplicasDown=2, except foo-solrcloud-3 which holds the last active TLOG replica of col2|shard1")
 
 	// Test the maxNodes
 	testHealthyClusterState = findSolrNodeContents(testHealthyClusterStatus, overseerLeader, GetAllManagedSolrNodeNames(solrCloud))
 	maxshardReplicasUnavailable = intstr.FromInt(2)
 	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, someScheduledForDeletionPods, testHealthyClusterState, 2, log))
-	assert.ElementsMatch(t, []string{"foo-solrcloud-1", "foo-solrcloud-3"}, podsToUpgrade, "Incorrect set of next pods to upgrade. More nodes should be upgraded when maxShardReplicasDown=2")
+	assert.ElementsMatch(t, []string{"foo-solrcloud-1"}, podsToUpgrade, "Incorrect set of next pods to upgrade. More nodes should be upgraded when maxShardReplicasDown=2, except foo-solrcloud-3 which holds the last active TLOG replica of col2|shard1")
 
+}
+
+func TestPickPodsToUpgradeKeepsLeaderEligibleReplica(t *testing.T) {
+	log := ctrl.Log
+	maxShardReplicasUnavailable := intstr.FromInt(2)
+	solrCloud := &solr.SolrCloud{
+		ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "default"},
+		Spec: solr.SolrCloudSpec{
+			Replicas: Replicas(4),
+			SolrAddressability: solr.SolrAddressabilityOptions{
+				PodPort: 2000,
+			},
+			UpdateStrategy: solr.SolrUpdateStrategy{
+				Method: solr.ManagedUpdate,
+				ManagedUpdateOptions: solr.ManagedUpdateOptions{
+					MaxShardReplicasUnavailable: &maxShardReplicasUnavailable,
+				},
+			},
+		},
+	}
+	nodeName := func(i int) string {
+		return fmt.Sprintf("foo-solrcloud-%d.foo-solrcloud-headless.default:2000_solr", i)
+	}
+	replica := func(node int, replicaType solr_api.SolrReplicaType, leader bool) solr_api.SolrReplicaStatus {
+		return solr_api.SolrReplicaStatus{State: solr_api.ReplicaActive, Core: "core1", NodeName: nodeName(node), Leader: leader, Type: replicaType}
+	}
+	pods := func(names ...string) OutOfDatePodSegmentation {
+		segmentation := OutOfDatePodSegmentation{}
+		for _, name := range names {
+			segmentation.Running = append(segmentation.Running, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}})
+		}
+		return segmentation
+	}
+
+	// 2 NRT + 2 PULL, PULL pods already updated
+	clusterStatus := solr_api.SolrClusterStatus{
+		LiveNodes: []string{nodeName(0), nodeName(1), nodeName(2), nodeName(3)},
+		Collections: map[string]solr_api.SolrCollectionStatus{
+			"mixed": {Shards: map[string]solr_api.SolrShardStatus{"shard1": {
+				State: solr_api.ShardActive,
+				Replicas: map[string]solr_api.SolrReplicaStatus{
+					"r0": replica(0, solr_api.NRT, true),
+					"r1": replica(1, solr_api.NRT, false),
+					"r2": replica(2, solr_api.PULL, false),
+					"r3": replica(3, solr_api.PULL, false),
+				},
+			}}},
+		},
+	}
+	overseer := nodeName(2)
+
+	podsToUpgrade := getPodNames(pickPodsToUpdate(solrCloud, pods("foo-solrcloud-0", "foo-solrcloud-1"), findSolrNodeContents(clusterStatus, overseer, GetAllManagedSolrNodeNames(solrCloud)), 4, log))
+	assert.ElementsMatch(t, []string{"foo-solrcloud-1"}, podsToUpgrade, "Only one of the two NRT replicas may be taken down at a time.")
+
+	maxShardReplicasUnavailable = intstr.FromString("50%")
+	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, pods("foo-solrcloud-0", "foo-solrcloud-1"), findSolrNodeContents(clusterStatus, overseer, GetAllManagedSolrNodeNames(solrCloud)), 4, log))
+	assert.ElementsMatch(t, []string{"foo-solrcloud-1"}, podsToUpgrade, "Only one of the two NRT replicas may be taken down at a time, with a percentage.")
+
+	// A PULL replica may still go down alongside an NRT replica
+	maxShardReplicasUnavailable = intstr.FromInt(2)
+	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, pods("foo-solrcloud-0", "foo-solrcloud-1", "foo-solrcloud-3"), findSolrNodeContents(clusterStatus, overseer, GetAllManagedSolrNodeNames(solrCloud)), 4, log))
+	assert.ElementsMatch(t, []string{"foo-solrcloud-1", "foo-solrcloud-3"}, podsToUpgrade, "One NRT and one PULL replica can be taken down together.")
+
+	// An explicit unlimited maxShardReplicasUnavailable still allows all replicas to go down
+	maxShardReplicasUnavailable = intstr.FromInt(0)
+	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, pods("foo-solrcloud-0", "foo-solrcloud-1"), findSolrNodeContents(clusterStatus, overseer, GetAllManagedSolrNodeNames(solrCloud)), 4, log))
+	assert.ElementsMatch(t, []string{"foo-solrcloud-0", "foo-solrcloud-1"}, podsToUpgrade, "All replicas may be taken down when maxShardReplicasUnavailable is unlimited.")
+
+	// A shard with a single leader-eligible replica must still be able to update that pod
+	maxShardReplicasUnavailable = intstr.FromInt(1)
+	singleNrtStatus := solr_api.SolrClusterStatus{
+		LiveNodes: []string{nodeName(0), nodeName(1), nodeName(2), nodeName(3)},
+		Collections: map[string]solr_api.SolrCollectionStatus{
+			"mixed": {Shards: map[string]solr_api.SolrShardStatus{"shard1": {
+				State: solr_api.ShardActive,
+				Replicas: map[string]solr_api.SolrReplicaStatus{
+					"r0": replica(0, solr_api.NRT, true),
+					"r1": replica(1, solr_api.PULL, false),
+				},
+			}}},
+		},
+	}
+	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, pods("foo-solrcloud-0", "foo-solrcloud-1"), findSolrNodeContents(singleNrtStatus, overseer, GetAllManagedSolrNodeNames(solrCloud)), 4, log))
+	assert.ElementsMatch(t, []string{"foo-solrcloud-1"}, podsToUpgrade, "The PULL replica pod should be updated first.")
+	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, pods("foo-solrcloud-0"), findSolrNodeContents(singleNrtStatus, overseer, GetAllManagedSolrNodeNames(solrCloud)), 4, log))
+	assert.ElementsMatch(t, []string{"foo-solrcloud-0"}, podsToUpgrade, "The only leader-eligible replica must still be updatable.")
 }
 
 func TestPodUpgradeOrdering(t *testing.T) {
@@ -395,6 +482,7 @@ func TestFindSolrNodeContents(t *testing.T) {
 			activeReplicasPerShard: map[string]int{
 				"col1|shard1": 1,
 			},
+			activeLeaderEligibleReplicasPerShard: map[string]int{},
 			downReplicasPerShard: map[string]int{
 				"col2|shard2": 1,
 			},
@@ -414,6 +502,10 @@ func TestFindSolrNodeContents(t *testing.T) {
 				"col1|shard2": 1,
 				"col2|shard1": 1,
 			},
+			activeLeaderEligibleReplicasPerShard: map[string]int{
+				"col1|shard2": 1,
+				"col2|shard1": 1,
+			},
 			downReplicasPerShard: map[string]int{},
 			overseerLeader:       false,
 			live:                 true,
@@ -428,6 +520,9 @@ func TestFindSolrNodeContents(t *testing.T) {
 				"col1|shard2": 1,
 			},
 			activeReplicasPerShard: map[string]int{
+				"col1|shard2": 1,
+			},
+			activeLeaderEligibleReplicasPerShard: map[string]int{
 				"col1|shard2": 1,
 			},
 			downReplicasPerShard: map[string]int{},
@@ -445,6 +540,9 @@ func TestFindSolrNodeContents(t *testing.T) {
 				"col2|shard2": 1,
 			},
 			activeReplicasPerShard: map[string]int{
+				"col1|shard1": 1,
+			},
+			activeLeaderEligibleReplicasPerShard: map[string]int{
 				"col1|shard1": 1,
 			},
 			downReplicasPerShard: map[string]int{
@@ -465,9 +563,10 @@ func TestFindSolrNodeContents(t *testing.T) {
 			activeReplicasPerShard: map[string]int{
 				"col2|shard1": 1,
 			},
-			downReplicasPerShard: map[string]int{},
-			overseerLeader:       false,
-			live:                 false,
+			activeLeaderEligibleReplicasPerShard: map[string]int{},
+			downReplicasPerShard:                 map[string]int{},
+			overseerLeader:                       false,
+			live:                                 false,
 		},
 		"foo-solrcloud-5.foo-solrcloud-headless.default:2000_solr": {
 			nodeName:        "foo-solrcloud-5.foo-solrcloud-headless.default:2000_solr",
@@ -481,20 +580,24 @@ func TestFindSolrNodeContents(t *testing.T) {
 			activeReplicasPerShard: map[string]int{
 				"col2|shard2": 2,
 			},
+			activeLeaderEligibleReplicasPerShard: map[string]int{
+				"col2|shard2": 2,
+			},
 			downReplicasPerShard: map[string]int{},
 			overseerLeader:       false,
 			live:                 true,
 		},
 		"foo-solrcloud-6.foo-solrcloud-headless.default:2000_solr": {
-			nodeName:               "foo-solrcloud-6.foo-solrcloud-headless.default:2000_solr",
-			leaders:                0,
-			replicas:               0,
-			notDownReplicas:        0,
-			totalReplicasPerShard:  map[string]int{},
-			activeReplicasPerShard: map[string]int{},
-			downReplicasPerShard:   map[string]int{},
-			overseerLeader:         false,
-			live:                   true,
+			nodeName:                             "foo-solrcloud-6.foo-solrcloud-headless.default:2000_solr",
+			leaders:                              0,
+			replicas:                             0,
+			notDownReplicas:                      0,
+			totalReplicasPerShard:                map[string]int{},
+			activeReplicasPerShard:               map[string]int{},
+			activeLeaderEligibleReplicasPerShard: map[string]int{},
+			downReplicasPerShard:                 map[string]int{},
+			overseerLeader:                       false,
+			live:                                 true,
 		},
 	}
 	assert.Equal(t, len(state.NodeContents), len(state.NodeContents), "Number of Solr nodes with content information is incorrect.")
@@ -519,6 +622,22 @@ func TestFindSolrNodeContents(t *testing.T) {
 		"col2|shard2": 2,
 	}
 	assert.EqualValues(t, expectedShardReplicasNotActive, state.ShardReplicasNotActive, "Shards with replicas not active information is incorrect.")
+
+	expectedTotalShardLeaderEligibleReplicas := map[string]int{
+		"col1|shard1": 2,
+		"col1|shard2": 3,
+		"col2|shard1": 2,
+		"col2|shard2": 4,
+	}
+	assert.EqualValues(t, expectedTotalShardLeaderEligibleReplicas, state.TotalShardLeaderEligibleReplicas, "Shards leader-eligible replica count is incorrect.")
+
+	expectedShardLeaderEligibleReplicasNotActive := map[string]int{
+		"col1|shard1": 1,
+		"col1|shard2": 1,
+		"col2|shard1": 1,
+		"col2|shard2": 2,
+	}
+	assert.EqualValues(t, expectedShardLeaderEligibleReplicasNotActive, state.ShardLeaderEligibleReplicasNotActive, "Shards with leader-eligible replicas not active information is incorrect.")
 }
 
 func TestCalculateMaxPodsToUpgrade(t *testing.T) {

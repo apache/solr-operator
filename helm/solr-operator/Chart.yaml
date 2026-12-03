@@ -56,6 +56,11 @@ annotations:
   # 'kind' accepts values: "added", "changed", "deprecated", "removed", "fixed" and "security"
   artifacthub.io/changes: |
     - kind: fixed
+      description: Managed rolling updates no longer take down all NRT/TLOG replicas of a shard at once while only PULL replicas stay active
+      links:
+        - name: GitHub Issue
+          url: https://github.com/apache/solr-operator/issues/922
+    - kind: fixed
       description: The operator no longer keeps ownership of SolrCloud and SolrPrometheusExporter fields, including the ones it defaults such as the image tag, which broke `helm upgrade` with Helm 4's server-side apply. The init and sidecar container lists that earlier versions took over are handed back to the applier, so that leaving them out removes them
       links:
         - name: GitHub Issue
