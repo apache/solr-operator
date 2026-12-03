@@ -731,6 +731,40 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return requeueOrNot, serviceCleanupError
 	}
 
+	// Keep the replica placement plugin in sync with the spec, once there is a pod to talk to.
+	// The cluster plugin API only exists on newer Solr versions, so neither applying nor removing a
+	// plugin is attempted below that floor. The applied hash is kept in that case, so that a cloud
+	// moved back onto a supported version still has its plugin corrected.
+	newStatus.AppliedSettings = instance.Status.AppliedSettings
+	supportsClusterPlugins := instance.SolrVersionAtLeast(util.MinSolrVersionForClusterPlugins)
+	if instance.Spec.ReplicaPlacementFactory != nil && !supportsClusterPlugins {
+		r.Recorder.Eventf(instance, corev1.EventTypeWarning, "ReplicaPlacementPluginUnsupported",
+			"Ignoring replicaPlacementFactory, which requires Solr %s or later", util.MinSolrVersionForClusterPlugins)
+	} else if hasReadyPod && supportsClusterPlugins {
+		zkTarget := newStatus.ZookeeperConnectionInfo.ZkConnectionString()
+		appliedPlacementHash := instance.Status.AppliedSettings[solrv1beta1.ReplicaPlacementFactorySetting]
+		managesPlacementPlugin := instance.Spec.ReplicaPlacementFactory != nil || appliedPlacementHash != ""
+
+		// The plugin is applied through the common Service, which routes to any ready pod, so hold off
+		// while the pods are still moving to another ZooKeeper ensemble or chroot. The plugin would
+		// otherwise be written to the cluster being left behind, and recorded against the new target.
+		if !util.AllPodsUseZkTarget(podList, zkTarget) {
+			if managesPlacementPlugin {
+				logger.Info("Waiting for all Solr pods to use the ZooKeeper target of the spec before managing the replica placement plugin", "zkTarget", zkTarget)
+				updateRequeueAfter(&requeueOrNot, time.Second*15)
+			}
+		} else {
+			appliedHash, placementErr := util.ReconcileReplicaPlacementPlugin(ctx, instance, zkTarget, appliedPlacementHash, logger)
+			newStatus.SetAppliedSetting(solrv1beta1.ReplicaPlacementFactorySetting, appliedHash)
+			if placementErr != nil {
+				r.Recorder.Eventf(instance, corev1.EventTypeWarning, "ReplicaPlacementPluginError",
+					"Could not apply the replica placement plugin: %s", placementErr)
+				logger.Error(placementErr, "Could not apply the replica placement plugin")
+				updateRequeueAfter(&requeueOrNot, time.Second*15)
+			}
+		}
+	}
+
 	if !reflect.DeepEqual(instance.Status, newStatus) {
 		logger.Info("Updating SolrCloud Status", "status", newStatus)
 		oldInstance := instance.DeepCopy()

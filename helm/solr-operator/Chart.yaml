@@ -55,6 +55,13 @@ annotations:
   # Allowed syntax is described at: https://artifacthub.io/docs/topics/annotations/helm/#example
   # 'kind' accepts values: "added", "changed", "deprecated", "removed", "fixed" and "security"
   artifacthub.io/changes: |
+    - kind: added
+      description: New SolrCloud option 'replicaPlacementFactory', which sets the cluster-wide replica placement plugin and its config through Solr's cluster plugin API. Requires Solr 9+
+      links:
+        - name: GitHub Issue
+          url: https://github.com/apache/solr-operator/issues/691
+        - name: GitHub PR
+          url: https://github.com/apache/solr-operator/pull/894
     - kind: fixed
       description: The operator no longer keeps ownership of SolrCloud and SolrPrometheusExporter fields, including the ones it defaults such as the image tag, which broke `helm upgrade` with Helm 4's server-side apply. The init and sidecar container lists that earlier versions took over are handed back to the applier, so that leaving them out removes them
       links:

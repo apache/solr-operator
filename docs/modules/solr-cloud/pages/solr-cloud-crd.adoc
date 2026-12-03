@@ -54,7 +54,7 @@ See xref:custom-solr-config.adoc#solr-xml-managed-elements[Elements the operator
 Solr's https://solr.apache.org/guide/solr/latest/configuration-guide/replica-placement-plugins.html#affinityplacementfactory[AffinityPlacementFactory] spreads replicas across availability zones, using the `availability_zone` system property of each Solr node.
 
 The operator always sets this system property, from the `topology.kubernetes.io/zone` label of the Kubernetes node each Solr pod runs on.
-There is nothing to configure in the SolrCloud resource, but the `AffinityPlacementFactory` still has to be enabled in Solr to make use of it.
+There is nothing to configure for this, but the `AffinityPlacementFactory` has to be enabled to make use of it, see <<Replica Placement>>.
 
 Kubernetes only makes the node's zone label available to the pod through the https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#podtopologylabels[PodTopologyLabels] admission plugin, which is enabled by default since `v1.35`.
 On older versions, or when the plugin is disabled or the node has no zone label, the system property is empty.
@@ -63,6 +63,32 @@ Solr then places replicas as if all nodes were in one zone, which is the same as
 The operator also sets the `spread_domain` system property to the name of the Kubernetes node each Solr pod runs on.
 When `spreadAcrossDomains` is enabled in the `AffinityPlacementFactory` configuration, Solr places the replicas of a shard on different Kubernetes nodes within each zone, so that losing a single Kubernetes node does not take down all replicas of a shard.
 Unlike the zone, the node name is always available, on every Kubernetes version.
+
+=== Replica Placement
+
+Solr decides which nodes new replicas go on using a cluster-wide https://solr.apache.org/guide/solr/latest/configuration-guide/replica-placement-plugins.html[replica placement plugin], and defaults to `SimplePlacementFactory` when none is configured.
+
+Set **`SolrCloud.spec.replicaPlacementFactory`** to choose a plugin and configure it:
+
+[source,yaml]
+----
+spec:
+  replicaPlacementFactory:
+    class: org.apache.solr.cluster.placement.plugins.AffinityPlacementFactory
+    config:
+      minimalFreeDiskGB: 10
+      prioritizedFreeDiskGB: 200
+----
+
+The `config` section is passed to Solr unchanged, so the options it accepts are whichever ones the chosen plugin documents.
+
+The operator applies this through Solr's cluster plugin API once the SolrCloud has a ready pod, and re-applies it whenever the section changes.
+Removing the section removes the plugin, returning Solr to its default placement behaviour.
+Changes take effect without restarting any pods.
+
+This requires Solr `9`+. On older versions the operator ignores the setting and emits a warning event.
+
+NOTE: Solr allows only one cluster-wide placement plugin. If you configure one through the `/api/cluster/plugin` API yourself, the operator will overwrite it the next time this section changes.
 
 == Data Storage
 
