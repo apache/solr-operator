@@ -754,6 +754,14 @@ func MaintainPreservedStatefulSetFields(expected, found *appsv1.StatefulSet) {
 	expected.Spec.Replicas = found.Spec.Replicas
 }
 
+// SavedStatefulSetConfigMapKey is the key, in the ConfigMap that saves a StatefulSet while it is recreated, of the StatefulSet.
+const SavedStatefulSetConfigMapKey = "statefulset.json"
+
+// SavedStatefulSetConfigMapName returns the name of the ConfigMap that saves a StatefulSet while it is recreated.
+func SavedStatefulSetConfigMapName(statefulSetName string) string {
+	return statefulSetName + "-recreate"
+}
+
 // ExpandedDataPvcSize returns the size that the data PVCs have been expanded to,
 // if it is larger than the size in the StatefulSet's volumeClaimTemplates.
 func ExpandedDataPvcSize(statefulSet *appsv1.StatefulSet) (size resource.Quantity, isExpanded bool) {
