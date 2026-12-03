@@ -265,7 +265,7 @@ jobs:
             echo "Verifying ${IMAGE} for ${platform}"
             docker pull --platform "${platform}" "${IMAGE}"
             # The binary only runs natively, so check the platform from the image config instead for the others.
-            IMAGE_PLATFORM="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE}")"
+            IMAGE_PLATFORM="$(docker image inspect --platform "${platform}" --format '{{.Os}}/{{.Architecture}}' "${IMAGE}")"
             if [[ "${IMAGE_PLATFORM}" != "${platform}" ]]; then
               echo "Error: pulled ${IMAGE} for ${platform}, but got an image for ${IMAGE_PLATFORM}" >&2
               exit 1
