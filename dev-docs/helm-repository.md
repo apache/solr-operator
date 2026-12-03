@@ -43,7 +43,15 @@ It needs Docker, since the registry, the index server and each Helm version run 
 
 [`update_helm_index.sh`](../hack/release/upload/update_helm_index.sh) adds a release to the index.
 It downloads the released charts, verifies their checksums and GPG signatures, writes entries
-pointing at the OCI registry, and signs the index. It never commits or uploads anything.
+pointing at the OCI registry. It never commits or uploads anything.
+
+The index is not signed. Helm never checks a signature on a repository index, so a detached
+signature next to it would protect nobody. What `helm install --verify` does check is each chart's
+provenance (`.prov`) file, signed by the release manager and pushed to the OCI registry with the
+chart. Changes to the index itself go through reviewed commits to solr-site.
+
+The index is written the way Helm writes one, with lists not indented under their keys, so that an
+update's diff only shows the entries that changed.
 
 A release does this in the release wizard's `website_update_helm_index` step, after the charts are
 published to the OCI registry (`publish_helm_charts_oci`), and the website change is published with
@@ -69,7 +77,7 @@ the website redirects to nightlies.apache.org. To move one of them to OCI:
        -r https://archive.apache.org/dist/solr/solr-operator/v0.9.1 \
        -i ../solr-site/content/charts/index.yaml
    ```
-3. Commit the updated `index.yaml`, `index.yaml.asc` and `index.yaml.sha512` in solr-site.
+3. Commit the updated `index.yaml` in solr-site.
 
 Versions from before the donation to Apache (`v0.2.x`) have no archive.apache.org copy, so they
 are left as they are.

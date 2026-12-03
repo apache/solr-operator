@@ -15,7 +15,7 @@
 apiVersion: v2
 name: solr
 description: A SolrCloud cluster running on Kubernetes via the Solr Operator
-version: 0.10.0-prerelease
+version: 0.11.0-prerelease
 appVersion: 9.11.0
 kubeVersion: ">= 1.22.0-0"
 home: https://solr.apache.org
@@ -41,76 +41,17 @@ annotations:
   # Add change log for a single release here.
   # Allowed syntax is described at: https://artifacthub.io/docs/topics/annotations/helm/#example
   artifacthub.io/changes: |
-    - kind: added
-      description: Allow resizing (expanding) of persistent data PVCs
-      links:
-        - name: Github Issue
-          url: https://github.com/apache/solr-operator/issues/709
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/712
-    - kind: added
-      description: volumeAttributesClassName key is now supported when using PVCs in the Solr Helm chart
-      links:
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/811
-    - kind: added
-      description: global.imagePullSecrets and podOptions.imagePullSecrets now accept plain strings in addition to objects, and are merged correctly into the Solr pods
-      links:
-        - name: Github Issue
-          url: https://github.com/apache/solr-operator/issues/338
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/832
-    - kind: changed
-      description: The SolrCloud CRD accepts the new optional pod fields from the Kubernetes 1.32 to 1.37 API types, settable via podOptions once the operator chart's CRDs are updated. No existing field or default changed
-      links:
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/838
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/865
-    - kind: changed
-      description: The default Solr version is now 9.11.0, up from 8.11. Newly created SolrClouds that do not set `image.tag` start on 9.11.0; existing clusters keep the tag already written into their spec
-      links:
-        - name: Solr 9.11.0 Release Notes
-          url: https://solr.apache.org/docs/9_11_0/changes/Changes.html
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/807
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/869
-    - kind: security
-      description: Solr 9.11.0 carries several CVE fixes for Solr 9.10.0 and earlier. Existing SolrClouds are not upgraded automatically; set `image.tag` to 9.11.0 to pick the fixes up
-      links:
-        - name: Solr Security News
-          url: https://solr.apache.org/security-news.html
-    - kind: changed
-      description: The `image.tag` value must start with the Solr version (e.g. `10.0.0`, `9.10` or `8.11`). The Solr Operator does not reconcile SolrClouds with other tags, such as `latest`; see the upgrade notes before upgrading the operator.
-      links:
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/827
-    - kind: added
-      description: The Helm charts are now published as OCI artifacts to oci://ghcr.io/apache/solr-operator/helm, which needs no `helm repo add` and no credentials
-      links:
-        - name: Github Issue
-          url: https://github.com/apache/solr-operator/issues/813
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/814
-    - kind: changed
-      description: The Helm repository at https://solr.apache.org/charts now lists the OCI charts, so existing `helm repo add` setups and chart dependencies keep working. It requires Helm 3.8 or later
-      links:
-        - name: Github Issue
-          url: https://github.com/apache/solr-operator/issues/813
-        - name: Github PR
-          url: https://github.com/apache/solr-operator/pull/900
     - kind: security
       description: Solr pods now satisfy the Kubernetes Pod Security Standards "restricted" profile by default, and the podOptions security contexts are merged over those defaults field by field. A volume backupRepository directory must be writable by the Solr user, or set podOptions.defaultInitContainerSecurityContext.runAsUser to 0 to have the operator take ownership of it
       links:
-        - name: Github Issue
+        - name: GitHub Issue
           url: https://github.com/apache/solr-operator/issues/873
         - name: Pod Security Standards
           url: https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted
     - kind: added
       description: New `podOptions.omitDefaultIDs` value, which leaves the default fsGroup and init container runAsUser out of the Solr pods, for platforms that assign the user and group IDs from a namespace range, such as OpenShift
       links:
-        - name: Github Issue
+        - name: GitHub Issue
           url: https://github.com/apache/solr-operator/issues/466
   artifacthub.io/containsSecurityUpdates: "true"
   artifacthub.io/recommendations: |

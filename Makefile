@@ -303,6 +303,12 @@ check-mod: ## Ensure the go mod files are up-to-date
 .PHONY: check-helm
 check-helm: ## Ensure the helm charts lint successfully and can be read by ArtifactHub
 	helm lint helm/*
+	@# A line ending in whitespace, e.g. in the artifacthub.io/changes changelog, cannot be written as a YAML
+	@# block scalar, so the Helm repository index would hold that annotation as a long quoted string instead.
+	@if grep -n -E '[[:space:]]+$$' helm/*/Chart.yaml; then \
+		echo "The lines above, in the charts' Chart.yaml files, end in whitespace. Please remove it." >&2; \
+		exit 1; \
+	fi
 	# Check that the ArtifactHub Metadata is correct
 	docker run --rm --name artifact-hub-check -v "${PWD}/helm:/etc/helm" artifacthub/ah ah lint -k helm -p /etc/helm
 
