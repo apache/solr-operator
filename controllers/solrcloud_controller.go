@@ -108,22 +108,28 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return reconcile.Result{}, err
 	}
 
+	unmodifiedInstance := instance.DeepCopy()
 	changed := instance.WithDefaults(logger)
 	if changed {
 		logger.Info("Setting default settings for SolrCloud")
-		if err = r.Update(ctx, instance); err != nil {
+		if err = patchResource(ctx, r.Client, instance, unmodifiedInstance); err != nil {
 			return reconcile.Result{}, err
 		}
 		return reconcile.Result{Requeue: true}, nil
 	}
+	if err = releaseFieldOwnership(ctx, r.Client, instance); err != nil {
+		return reconcile.Result{}, err
+	}
+
+	// Owned resources are garbage collected, so a SolrCloud being deleted only needs its storage finalizer handled.
+	// This keeps e.g. a deleted providedConfigMap or an unsupported Solr version from blocking the deletion.
+	if !instance.DeletionTimestamp.IsZero() {
+		return r.reconcileStorageFinalizerForDeletion(ctx, instance, logger)
+	}
 
 	// Version-specific resources cannot be generated without a supported Solr major version.
 	// Wait for the user to fix the image tag, which triggers a new reconcile.
-	if _, versionErr := instance.SolrMajorVersion(); versionErr != nil {
-		if !instance.DeletionTimestamp.IsZero() {
-			// Don't block the deletion of the SolrCloud on its storage finalizer
-			return r.reconcileStorageFinalizerForDeletion(ctx, instance, logger)
-		}
+	if _, versionErr := instance.SolrVersion(); versionErr != nil {
 		logger.Error(versionErr, "Not reconciling SolrCloud, its Solr version is not supported")
 		r.Recorder.Eventf(instance, corev1.EventTypeWarning, "UnsupportedSolrVersion",
 			"Not reconciling SolrCloud: %s", versionErr.Error())
@@ -262,7 +268,7 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 				}
 				// Solr 10 refuses to start with some settings that Solr 9 needs, so warn before the rolling restart reaches them.
 				// This only warns, as a match can be a false positive, e.g. in an XML comment.
-				if instance.SolrVersionAtLeast(10) {
+				if instance.SolrVersionAtLeast("10") {
 					if settings := util.SettingsUnsupportedBySolr10(solrXml); len(settings) > 0 {
 						r.Recorder.Eventf(instance, corev1.EventTypeWarning, "InvalidConfigMap",
 							"Custom solr.xml in ConfigMap %s contains settings that Solr 10 refuses to start with: %s. "+
@@ -733,7 +739,7 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	supportsClusterPlugins := instance.SolrVersionAtLeast(util.MinSolrVersionForClusterPlugins)
 	if instance.Spec.ReplicaPlacementFactory != nil && !supportsClusterPlugins {
 		r.Recorder.Eventf(instance, corev1.EventTypeWarning, "ReplicaPlacementPluginUnsupported",
-			"Ignoring replicaPlacementFactory, which requires Solr %d or later", util.MinSolrVersionForClusterPlugins)
+			"Ignoring replicaPlacementFactory, which requires Solr %s or later", util.MinSolrVersionForClusterPlugins)
 	} else if hasReadyPod && supportsClusterPlugins {
 		zkTarget := newStatus.ZookeeperConnectionInfo.ZkConnectionString()
 		appliedPlacementHash := instance.Status.AppliedSettings[solrv1beta1.ReplicaPlacementFactorySetting]
@@ -1275,8 +1281,9 @@ func (r *SolrCloudReconciler) reconcileStorageFinalizer(ctx context.Context, clo
 			// The object is not being deleted, so if it does not have our finalizer,
 			// then lets add the finalizer and update the object
 			if !util.ContainsString(cloud.ObjectMeta.Finalizers, util.SolrStorageFinalizer) {
+				unmodifiedCloud := cloud.DeepCopy()
 				cloud.ObjectMeta.Finalizers = append(cloud.ObjectMeta.Finalizers, util.SolrStorageFinalizer)
-				if err := r.Update(ctx, cloud); err != nil {
+				if err := patchResource(ctx, r.Client, cloud, unmodifiedCloud); err != nil {
 					return err
 				}
 			}
@@ -1292,16 +1299,18 @@ func (r *SolrCloudReconciler) reconcileStorageFinalizer(ctx context.Context, clo
 			logger.Info("Deleted PVCs for SolrCloud")
 
 			// remove our finalizer from the list and update it.
+			unmodifiedCloud := cloud.DeepCopy()
 			cloud.ObjectMeta.Finalizers = util.RemoveString(cloud.ObjectMeta.Finalizers, util.SolrStorageFinalizer)
-			if err := r.Update(ctx, cloud); err != nil {
+			if err := patchResource(ctx, r.Client, cloud, unmodifiedCloud); err != nil {
 				return err
 			}
 		}
 	} else if util.ContainsString(cloud.ObjectMeta.Finalizers, util.SolrStorageFinalizer) {
 		// remove our finalizer from the list and update it, because there is no longer a need to delete PVCs after the cloud is deleted.
 		logger.Info("Removing storage finalizer for SolrCloud")
+		unmodifiedCloud := cloud.DeepCopy()
 		cloud.ObjectMeta.Finalizers = util.RemoveString(cloud.ObjectMeta.Finalizers, util.SolrStorageFinalizer)
-		if err := r.Update(ctx, cloud); err != nil {
+		if err := patchResource(ctx, r.Client, cloud, unmodifiedCloud); err != nil {
 			return err
 		}
 	}
@@ -1309,7 +1318,7 @@ func (r *SolrCloudReconciler) reconcileStorageFinalizer(ctx context.Context, clo
 }
 
 // reconcileStorageFinalizerForDeletion handles the storage finalizer of a SolrCloud that is being deleted,
-// without reconciling anything else. It is used when the rest of the SolrCloud cannot be reconciled.
+// without reconciling anything else.
 func (r *SolrCloudReconciler) reconcileStorageFinalizerForDeletion(ctx context.Context, cloud *solrv1beta1.SolrCloud, logger logr.Logger) (reconcile.Result, error) {
 	statefulSet := &appsv1.StatefulSet{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: cloud.Namespace, Name: cloud.StatefulSetName()}, statefulSet); err != nil {

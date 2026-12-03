@@ -165,8 +165,10 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 
 	// Keep track of the SolrOpts that the Solr Operator needs to set
 	// These will be added to the SolrOpts given by the user.
-	// The hostPort sysprop is deprecated in favor of SOLR_PORT_ADVERTISE, but custom solr.xml files may still use it
-	allSolrOpts := []string{"-DhostPort=$(SOLR_NODE_PORT)"}
+	// The hostPort sysprop is deprecated in favor of SOLR_PORT_ADVERTISE, but custom solr.xml files may still use it.
+	// The "availability_zone" and "spread_domain" system properties are used by Solr's AffinityPlacementFactory
+	// to spread replicas across zones, and across Kubernetes nodes within a zone
+	allSolrOpts := []string{"-DhostPort=$(SOLR_NODE_PORT)", "-Davailability_zone=$(SOLR_AVAILABILITY_ZONE)", "-Dspread_domain=$(SOLR_SPREAD_DOMAIN)"}
 
 	// Volumes & Mounts
 	solrVolumes := []corev1.Volume{
@@ -333,13 +335,8 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 	solrHostName := solrCloud.AdvertisedNodeHost("$(POD_NAME)")
 	solrAdressingPort := solrCloud.NodePort()
 
-	// Solr can take longer than SOLR_STOP_WAIT to run solr stop, give it a few extra seconds before forcefully killing the pod.
-	solrStopWait := terminationGracePeriod - 5
-	if solrStopWait < 0 {
-		solrStopWait = 0
-	}
-
 	// Environment Variables
+	var envFrom []corev1.EnvFromSource
 	envVars := []corev1.EnvVar{
 		{
 			Name:  "SOLR_JAVA_MEM",
@@ -403,6 +400,27 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 			},
 		},
 		{
+			// The PodTopologyLabels admission plugin (beta and enabled by default since Kubernetes v1.35) copies the
+			// node's zone label onto the pod. Without it the label is missing, which resolves to an empty value.
+			Name: "SOLR_AVAILABILITY_ZONE",
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{
+					FieldPath:  fmt.Sprintf("metadata.labels['%s']", corev1.LabelTopologyZone),
+					APIVersion: "v1",
+				},
+			},
+		},
+		{
+			// The Kubernetes node, so that replicas of a shard can be spread across nodes within a zone
+			Name: "SOLR_SPREAD_DOMAIN",
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{
+					FieldPath:  "spec.nodeName",
+					APIVersion: "v1",
+				},
+			},
+		},
+		{
 			Name:  "SOLR_HOST",
 			Value: solrHostName,
 		},
@@ -414,24 +432,17 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 			Name:  "GC_TUNE",
 			Value: solrCloud.Spec.SolrGCTune,
 		},
-		{
-			Name:  "SOLR_STOP_WAIT",
-			Value: strconv.FormatInt(solrStopWait, 10),
-		},
 	}
 
 	// Solr 10+ reads the listen port from SOLR_PORT_LISTEN instead of SOLR_PORT,
-	// and uses SOLR_HOST_ADVERTISE in place of the deprecated 'host' sysprop.
-	// These are only set for Solr 10+, so that pods of older Solr versions are not restarted by an operator upgrade.
-	if solrCloud.SolrVersionAtLeast(10) {
-		envVars = append(envVars, corev1.EnvVar{
-			Name:  "SOLR_PORT_LISTEN",
-			Value: strconv.Itoa(solrPodPort),
-		}, corev1.EnvVar{
-			Name:  "SOLR_HOST_ADVERTISE",
-			Value: solrHostName,
-		})
-	}
+	// and uses SOLR_HOST_ADVERTISE in place of the deprecated 'host' sysprop. Older Solr versions ignore them.
+	envVars = append(envVars, corev1.EnvVar{
+		Name:  "SOLR_PORT_LISTEN",
+		Value: strconv.Itoa(solrPodPort),
+	}, corev1.EnvVar{
+		Name:  "SOLR_HOST_ADVERTISE",
+		Value: solrHostName,
+	})
 
 	// Add all necessary information for connection to Zookeeper
 	zkEnvVars, zkSolrOpt, _ := createZkConnectionEnvVars(solrCloud, solrCloudStatus)
@@ -445,16 +456,10 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 		envVars = append(envVars, backupEnvVars...)
 	}
 
-	// Default preStop hook
-	preStop := &corev1.LifecycleHandler{
-		Exec: &corev1.ExecAction{
-			Command: []string{"solr", "stop", "-p", strconv.Itoa(solrPodPort)},
-		},
-	}
-
-	// Add Custom EnvironmentVariables to the solr container
+	// Add Custom EnvironmentVariables and EnvFrom to the solr container
 	if nil != customPodOptions {
 		envVars = append(envVars, customPodOptions.EnvVariables...)
+		envFrom = append(envFrom, customPodOptions.EnvFrom...)
 	}
 
 	// Did the user provide a custom log config?
@@ -538,11 +543,9 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 				PeriodSeconds:    10,
 				ProbeHandler:     defaultReadinessProbe,
 			},
-			VolumeMounts: volumeMounts,
-			Env:          envVars,
-			Lifecycle: &corev1.Lifecycle{
-				PreStop: preStop,
-			},
+			VolumeMounts:    volumeMounts,
+			Env:             envVars,
+			EnvFrom:         envFrom,
 			SecurityContext: containerSecurityContext,
 		},
 	}
@@ -974,7 +977,7 @@ func GenerateSolrXMLStringForCloud(solrCloud *solr.SolrCloud) string {
 	backupSection, solrModules, additionalLibs := GenerateBackupRepositoriesForSolrXml(solrCloud.Spec.BackupRepositories)
 	solrModules = append(solrModules, solrCloud.Spec.SolrModules...)
 	additionalLibs = append(additionalLibs, solrCloud.Spec.AdditionalLibs...)
-	return GenerateSolrXMLString(backupSection, solrModules, additionalLibs, solrCloud.SolrVersionAtLeast(10))
+	return GenerateSolrXMLString(backupSection, solrModules, additionalLibs, solrCloud.SolrVersionAtLeast("10"))
 }
 
 func GenerateSolrXMLString(backupSection string, solrModules []string, additionalLibs []string, isSolr10 bool) string {
@@ -1387,7 +1390,7 @@ func generateZKInteractionInitContainer(solrCloud *solr.SolrCloud, solrCloudStat
 	}
 
 	if solrCloud.Spec.SolrTLS != nil {
-		cmd += setUrlSchemeClusterPropCmd(solrCloud.SolrVersionAtLeast(10))
+		cmd += setUrlSchemeClusterPropCmd(solrCloud.SolrVersionBelow("9.7"))
 	}
 
 	if security != nil && security.SecurityJson != "" {
@@ -1449,7 +1452,7 @@ func createZkConnectionEnvVars(solrCloud *solr.SolrCloud, solrCloudStatus *solr.
 
 	// Add ACL information, if given, through Env Vars
 	allACL, readOnlyACL := solrCloud.Spec.ZookeeperRef.GetACLs()
-	if hasACLs, aclEnvs := AddACLsToEnv(allACL, readOnlyACL); hasACLs {
+	if hasACLs, aclEnvs := AddACLsToEnv(allACL, readOnlyACL, solrCloud.SolrVersionAtLeast("10")); hasACLs {
 		envVars = append(envVars, aclEnvs...)
 
 		// The $SOLR_ZK_CREDS_AND_ACLS parameter does not get picked up when running solr, it must be added to the SOLR_OPTS.

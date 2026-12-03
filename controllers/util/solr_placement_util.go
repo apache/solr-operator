@@ -31,7 +31,7 @@ import (
 )
 
 // MinSolrVersionForClusterPlugins is the first Solr major version with the /api/cluster/plugin API.
-const MinSolrVersionForClusterPlugins = 9
+const MinSolrVersionForClusterPlugins = "9"
 
 // AllPodsUseZkTarget reports whether every given pod is configured for the given ZooKeeper ensemble
 // and chroot, which is how a Solr pod finds the cluster it belongs to.
