@@ -11,7 +11,9 @@
 # limitations under the License.
 
 # Build the manager binary
-FROM golang:1.27 AS builder
+# The builder always runs on the platform doing the build and cross-compiles the binary for the target platform, so
+# multi-platform images (e.g. linux/amd64 and linux/arm64) can be built on a single machine without CPU emulation.
+FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
 
 WORKDIR /workspace
 ARG GO111MODULE=on
@@ -51,12 +53,16 @@ COPY api/ api/
 COPY controllers/ controllers/
 
 ARG GIT_SHA
+# Set automatically by BuildKit, from the platform the image is being built for
+ARG TARGETOS
+ARG TARGETARCH
 
 # Build
 # The git SHA is passed to make explicitly, since the .git directory is not part of the build context.
+# GOOS and ARCH make build.sh cross-compile the binary for the target platform (it is built with CGO disabled).
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 make GIT_SHA="${GIT_SHA}" fetch-licenses-full build
+    CGO_ENABLED=0 make GIT_SHA="${GIT_SHA}" GOOS="${TARGETOS}" ARCH="${TARGETARCH}" fetch-licenses-full build
 
 # =============================================================================
 # Copy the controller-manager into a thin image
