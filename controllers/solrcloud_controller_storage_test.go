@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 var _ = FDescribe("SolrCloud controller - Storage", func() {
@@ -167,6 +168,74 @@ var _ = FDescribe("SolrCloud controller - Storage", func() {
 			Eventually(func() error {
 				return k8sClient.Get(ctx, resourceKey(solrCloud, solrCloud.Name), &solrv1beta1.SolrCloud{})
 			}).Should(MatchError("solrclouds.solr.apache.org \""+solrCloud.Name+"\" not found"), "Cloud has not been deleted, thus the finalizers have not been removed from the object.")
+		})
+	})
+
+	FContext("Persistent Data - Scale up after PVC expansion", func() {
+		BeforeEach(func() {
+			solrCloud.Spec.StorageOptions = solrv1beta1.SolrDataStorageOptions{
+				PersistentStorage: &solrv1beta1.SolrPersistentDataStorageOptions{
+					PersistentVolumeClaimTemplate: solrv1beta1.PersistentVolumeClaimTemplate{
+						Spec: corev1.PersistentVolumeClaimSpec{
+							Resources: corev1.VolumeResourceRequirements{
+								Requests: corev1.ResourceList{
+									corev1.ResourceStorage: resource.MustParse("1Gi"),
+								},
+							},
+						},
+					},
+				},
+			}
+		})
+		FIt("recreates the StatefulSet with the expanded size in its volumeClaimTemplates", func(ctx context.Context) {
+			statefulSetKey := resourceKey(solrCloud, solrCloud.StatefulSetName())
+			originalStatefulSet := &appsv1.StatefulSet{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, originalStatefulSet)).To(Succeed())
+				g.Expect(originalStatefulSet.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String()).To(Equal("1Gi"))
+			}).Should(Succeed())
+
+			By("expanding the data PVCs")
+			Eventually(func(g Gomega) {
+				found := &solrv1beta1.SolrCloud{}
+				g.Expect(k8sClient.Get(ctx, resourceKey(solrCloud, solrCloud.Name), found)).To(Succeed())
+				found.Spec.StorageOptions.PersistentStorage.PersistentVolumeClaimTemplate.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("2Gi")
+				g.Expect(k8sClient.Update(ctx, found)).To(Succeed())
+			}).Should(Succeed())
+
+			By("waiting for the StatefulSet to be deleted with its pods orphaned")
+			deletedStatefulSet := &appsv1.StatefulSet{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, deletedStatefulSet)).To(Succeed())
+				g.Expect(deletedStatefulSet.UID).To(Equal(originalStatefulSet.UID))
+				g.Expect(deletedStatefulSet.DeletionTimestamp).ToNot(BeNil(), "StatefulSet is not being deleted after the PVC expansion")
+				g.Expect(deletedStatefulSet.Finalizers).To(ConsistOf(metav1.FinalizerOrphanDependents, util.SolrStatefulSetRecreateFinalizer))
+			}).Should(Succeed())
+
+			By("orphaning the pods, as there is no garbage collector in the test environment, and queueing a cluster operation")
+			deletedStatefulSet.Annotations[util.ClusterOpsRetryQueueAnnotation] = `[{"operation":"BalanceReplicas","lastStartTime":"2024-01-01T00:00:00Z","metadata":"test"}]`
+			controllerutil.RemoveFinalizer(deletedStatefulSet, metav1.FinalizerOrphanDependents)
+			Expect(k8sClient.Update(ctx, deletedStatefulSet)).To(Succeed())
+
+			By("checking the new StatefulSet")
+			Eventually(func(g Gomega) {
+				found := &appsv1.StatefulSet{}
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, found)).To(Succeed())
+				g.Expect(found.UID).ToNot(Equal(originalStatefulSet.UID), "StatefulSet has not been recreated")
+				g.Expect(found.DeletionTimestamp).To(BeNil())
+				g.Expect(found.Finalizers).To(BeEmpty())
+				g.Expect(found.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String()).To(Equal("2Gi"), "New pods would not get the expanded PVC size")
+				g.Expect(found.Annotations).To(HaveKeyWithValue(util.StorageMinimumSizeAnnotation, "2Gi"))
+				g.Expect(found.Spec.Template.Annotations).To(HaveKeyWithValue(util.StorageMinimumSizeAnnotation, "2Gi"))
+				g.Expect(found.Spec.Replicas).To(Equal(originalStatefulSet.Spec.Replicas))
+				g.Expect(found.OwnerReferences).To(HaveLen(1))
+				g.Expect(found.OwnerReferences[0].Name).To(Equal(solrCloud.Name), "New StatefulSet is not owned by the SolrCloud")
+				clusterOp, err := GetCurrentClusterOp(found)
+				g.Expect(err).ToNot(HaveOccurred())
+				clusterOpQueue, err := GetClusterOpRetryQueue(found)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(clusterOp != nil || len(clusterOpQueue) > 0).To(BeTrue(), "The queued cluster operation was lost in the recreation")
+			}).Should(Succeed())
 		})
 	})
 

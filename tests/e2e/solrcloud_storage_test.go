@@ -165,6 +165,11 @@ var _ = FDescribe("E2E - SolrCloud - Storage", func() {
 				}
 			}).WithContext(ctx).WithTimeout(time.Second * 90).WithPolling(time.Second).Should(Succeed())
 
+			By("checking that the StatefulSet has been recreated with the new size, so that pods added by a scale-up use it")
+			expectStatefulSetWithChecks(ctx, solrCloud, solrCloud.StatefulSetName(), func(g Gomega, found *appsv1.StatefulSet) {
+				g.Expect(found.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests).To(HaveKeyWithValue(corev1.ResourceStorage, newStorageSize), "The StatefulSet volumeClaimTemplate does not have the new storage size")
+			})
+
 			By("checking that the collections can be queried after the restart")
 			queryCollectionAfterRestart(ctx, solrCloud, solrCollection1, 0)
 			queryCollectionAfterRestart(ctx, solrCloud, solrCollection2, 0)
