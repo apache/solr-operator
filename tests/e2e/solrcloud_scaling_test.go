@@ -114,22 +114,18 @@ var _ = FDescribe("E2E - SolrCloud - Scale Down", func() {
 			queryCollection(ctx, solrCloud, solrCollection1, 0)
 
 			By("waiting for the scaleDown to finish")
-			statefulSet = expectStatefulSetWithChecks(ctx, solrCloud, solrCloud.StatefulSetName(), func(g Gomega, found *appsv1.StatefulSet) {
+			expectStatefulSetWithChecks(ctx, solrCloud, solrCloud.StatefulSetName(), func(g Gomega, found *appsv1.StatefulSet) {
 				g.Expect(found.Spec.Replicas).To(HaveValue(BeEquivalentTo(1)), "StatefulSet should now have 1 pods, after the replicas have been moved.")
 			})
-			// Once the scale down actually occurs, the clusterOp is not complete. We need to wait till the last pod is deleted
-			clusterOp, err := controllers.GetCurrentClusterOp(statefulSet)
-			Expect(clusterOp).ToNot(BeNil(), "StatefulSet does not have a scaleDown lock.")
-			Expect(clusterOp.Operation).To(Equal(controllers.ScaleDownLock), "StatefulSet does not have a scaleDown lock.")
-			Expect(clusterOp.Metadata).To(Equal("1"), "StatefulSet scaling lock operation has the wrong metadata.")
 
-			// Wait for the last pod to be deleted
+			// The clusterOp is not complete until the last pod is deleted.
+			// The lock is not checked in between, as the pod can be deleted, and the lock released, at any time.
 			expectStatefulSetWithChecks(ctx, solrCloud, solrCloud.StatefulSetName(), func(g Gomega, found *appsv1.StatefulSet) {
 				g.Expect(found.Status.Replicas).To(HaveValue(BeEquivalentTo(1)), "StatefulSet should now have 1 pods, after the replicas have been moved.")
 			})
 			// Once the scale down actually occurs, the statefulSet annotations should be removed very soon
 			expectStatefulSetWithChecksAndTimeout(ctx, solrCloud, solrCloud.StatefulSetName(), time.Second*2, time.Millisecond*500, func(g Gomega, found *appsv1.StatefulSet) {
-				clusterOp, err = controllers.GetCurrentClusterOp(found)
+				clusterOp, err := controllers.GetCurrentClusterOp(found)
 				g.Expect(err).ToNot(HaveOccurred(), "Error occurred while finding clusterLock for SolrCloud")
 				g.Expect(clusterOp).To(BeNil(), "StatefulSet should not have a ScaleDown lock after scaling is complete.")
 			})
@@ -219,22 +215,18 @@ var _ = FDescribe("E2E - SolrCloud - Scale Down", func() {
 			queryCollection(ctx, solrCloud, solrCollection1, 0)
 
 			By("waiting for the scaleDown to finish")
-			statefulSet = expectStatefulSetWithChecks(ctx, solrCloud, solrCloud.StatefulSetName(), func(g Gomega, found *appsv1.StatefulSet) {
+			expectStatefulSetWithChecks(ctx, solrCloud, solrCloud.StatefulSetName(), func(g Gomega, found *appsv1.StatefulSet) {
 				g.Expect(found.Spec.Replicas).To(HaveValue(BeEquivalentTo(1)), "StatefulSet should now have 1 pods, after the replicas have been moved.")
 			})
-			// Once the scale down actually occurs, the clusterOp is not complete. We need to wait till the last pod is deleted
-			clusterOp, err := controllers.GetCurrentClusterOp(statefulSet)
-			Expect(clusterOp).ToNot(BeNil(), "StatefulSet does not have a scaleDown lock.")
-			Expect(clusterOp.Operation).To(Equal(controllers.ScaleDownLock), "StatefulSet does not have a scaleDown lock.")
-			Expect(clusterOp.Metadata).To(Equal("1"), "StatefulSet scaling lock operation has the wrong metadata.")
 
-			// Wait for the last pod to be deleted
+			// The clusterOp is not complete until the last pod is deleted.
+			// The lock is not checked in between, as the pod can be deleted, and the lock released, at any time.
 			expectStatefulSetWithChecks(ctx, solrCloud, solrCloud.StatefulSetName(), func(g Gomega, found *appsv1.StatefulSet) {
 				g.Expect(found.Status.Replicas).To(HaveValue(BeEquivalentTo(1)), "StatefulSet should now have 1 pods, after the replicas have been moved.")
 			})
 			// Once the scale down actually occurs, the statefulSet annotations should be removed very soon
 			expectStatefulSetWithChecksAndTimeout(ctx, solrCloud, solrCloud.StatefulSetName(), time.Second*2, time.Millisecond*500, func(g Gomega, found *appsv1.StatefulSet) {
-				clusterOp, err = controllers.GetCurrentClusterOp(found)
+				clusterOp, err := controllers.GetCurrentClusterOp(found)
 				g.Expect(err).ToNot(HaveOccurred(), "Error occurred while finding clusterLock for SolrCloud")
 				g.Expect(clusterOp).To(BeNil(), "StatefulSet should not have a ScaleDown lock after scaling is complete.")
 			})
@@ -468,7 +460,7 @@ var _ = FDescribe("E2E - SolrCloud - Scale Up", func() {
 				g.Expect(found.Status.Replicas).To(HaveValue(BeEquivalentTo(3)), "StatefulSet should eventually have 3 pods created for it")
 			})
 			statefulSet = expectStatefulSetWithChecksAndTimeout(ctx, solrCloud, solrCloud.StatefulSetName(), time.Millisecond*50, time.Millisecond*10, func(g Gomega, found *appsv1.StatefulSet) {
-				clusterOp, err = controllers.GetCurrentClusterOp(found)
+				clusterOp, err := controllers.GetCurrentClusterOp(found)
 				g.Expect(err).ToNot(HaveOccurred(), "Error occurred while finding clusterLock for SolrCloud")
 				g.Expect(clusterOp).ToNot(BeNil(), "StatefulSet does not have a balanceReplicas lock after new pods are created.")
 				g.Expect(clusterOp.Operation).To(Equal(controllers.BalanceReplicasLock), "StatefulSet does not have a balanceReplicas lock after new pods are created.")
