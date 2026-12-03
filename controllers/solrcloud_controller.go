@@ -410,9 +410,11 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			// Wait for the next reconcile loop
 			statefulSet = nil
 		} else if err == nil {
-			if recreating, recreateErr := r.reconcileStatefulSetRecreation(ctx, instance, foundStatefulSet, statefulSetLogger); recreating || recreateErr != nil {
-				updateRequeueAfter(&requeueOrNot, time.Second*5)
+			if recreating, recreateErr := r.reconcileStatefulSetRecreation(ctx, instance, foundStatefulSet, statefulSetLogger); recreateErr != nil {
 				return requeueOrNot, recreateErr
+			} else if recreating {
+				updateRequeueAfter(&requeueOrNot, time.Second*5)
+				return requeueOrNot, nil
 			}
 			util.MaintainPreservedStatefulSetFields(expectedStatefulSet, foundStatefulSet)
 
@@ -437,9 +439,11 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			} else {
 				err = e
 			}
-		} else if recreating, recreateErr := r.reconcileStatefulSetRecreation(ctx, instance, statefulSet, logger); recreating || recreateErr != nil {
-			updateRequeueAfter(&requeueOrNot, time.Second*5)
+		} else if recreating, recreateErr := r.reconcileStatefulSetRecreation(ctx, instance, statefulSet, logger); recreateErr != nil {
 			return requeueOrNot, recreateErr
+		} else if recreating {
+			updateRequeueAfter(&requeueOrNot, time.Second*5)
+			return requeueOrNot, nil
 		}
 	}
 	if err != nil {
@@ -1314,7 +1318,10 @@ func (r *SolrCloudReconciler) finishInterruptedStatefulSetRecreation(ctx context
 	if statefulSet.DeletionTimestamp.IsZero() || !controllerutil.ContainsFinalizer(statefulSet, util.SolrStatefulSetRecreateFinalizer) {
 		return reconcile.Result{}, nil
 	}
-	return reconcile.Result{RequeueAfter: time.Second * 5}, r.finishStatefulSetRecreation(ctx, statefulSet, logger)
+	if err := r.finishStatefulSetRecreation(ctx, statefulSet, logger); err != nil {
+		return reconcile.Result{}, err
+	}
+	return reconcile.Result{RequeueAfter: time.Second * 5}, nil
 }
 
 // Logic derived from:
