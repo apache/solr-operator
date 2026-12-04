@@ -328,6 +328,29 @@ func TestPickPodsToUpgradeKeepsLeaderEligibleReplica(t *testing.T) {
 	assert.ElementsMatch(t, []string{"foo-solrcloud-1"}, podsToUpgrade, "The PULL replica pod should be updated first.")
 	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, pods("foo-solrcloud-0"), findSolrNodeContents(singleNrtStatus, overseer, GetAllManagedSolrNodeNames(solrCloud)), 4, log))
 	assert.ElementsMatch(t, []string{"foo-solrcloud-0"}, podsToUpgrade, "The only leader-eligible replica must still be updatable.")
+
+	// A pod hosting all leader-eligible replicas of a shard must still be updatable, even when one of them is not active
+	coLocatedStatus := solr_api.SolrClusterStatus{
+		LiveNodes: []string{nodeName(0), nodeName(1), nodeName(2), nodeName(3)},
+		Collections: map[string]solr_api.SolrCollectionStatus{
+			"mixed": {Shards: map[string]solr_api.SolrShardStatus{"shard1": {
+				State: solr_api.ShardActive,
+				Replicas: map[string]solr_api.SolrReplicaStatus{
+					"r0": replica(0, solr_api.NRT, true),
+					"r1": replica(0, solr_api.TLOG, false),
+					"r2": replica(1, solr_api.PULL, false),
+				},
+			}}},
+		},
+	}
+	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, pods("foo-solrcloud-0"), findSolrNodeContents(coLocatedStatus, overseer, GetAllManagedSolrNodeNames(solrCloud)), 4, log))
+	assert.ElementsMatch(t, []string{"foo-solrcloud-0"}, podsToUpgrade, "A pod hosting all leader-eligible replicas of a shard must still be updatable.")
+	recoveringReplica := coLocatedStatus.Collections["mixed"].Shards["shard1"].Replicas["r1"]
+	recoveringReplica.State = solr_api.ReplicaRecovering
+	coLocatedStatus.Collections["mixed"].Shards["shard1"].Replicas["r1"] = recoveringReplica
+	maxShardReplicasUnavailable = intstr.FromInt(2)
+	podsToUpgrade = getPodNames(pickPodsToUpdate(solrCloud, pods("foo-solrcloud-0"), findSolrNodeContents(coLocatedStatus, overseer, GetAllManagedSolrNodeNames(solrCloud)), 4, log))
+	assert.ElementsMatch(t, []string{"foo-solrcloud-0"}, podsToUpgrade, "A pod hosting all leader-eligible replicas of a shard must still be updatable when one of them is not active.")
 }
 
 func TestPodUpgradeOrdering(t *testing.T) {
@@ -482,6 +505,9 @@ func TestFindSolrNodeContents(t *testing.T) {
 			activeReplicasPerShard: map[string]int{
 				"col1|shard1": 1,
 			},
+			leaderEligibleReplicasPerShard: map[string]int{
+				"col2|shard2": 1,
+			},
 			activeLeaderEligibleReplicasPerShard: map[string]int{},
 			downReplicasPerShard: map[string]int{
 				"col2|shard2": 1,
@@ -499,6 +525,10 @@ func TestFindSolrNodeContents(t *testing.T) {
 				"col2|shard1": 1,
 			},
 			activeReplicasPerShard: map[string]int{
+				"col1|shard2": 1,
+				"col2|shard1": 1,
+			},
+			leaderEligibleReplicasPerShard: map[string]int{
 				"col1|shard2": 1,
 				"col2|shard1": 1,
 			},
@@ -522,6 +552,10 @@ func TestFindSolrNodeContents(t *testing.T) {
 			activeReplicasPerShard: map[string]int{
 				"col1|shard2": 1,
 			},
+			leaderEligibleReplicasPerShard: map[string]int{
+				"col1|shard1": 1,
+				"col1|shard2": 1,
+			},
 			activeLeaderEligibleReplicasPerShard: map[string]int{
 				"col1|shard2": 1,
 			},
@@ -541,6 +575,11 @@ func TestFindSolrNodeContents(t *testing.T) {
 			},
 			activeReplicasPerShard: map[string]int{
 				"col1|shard1": 1,
+			},
+			leaderEligibleReplicasPerShard: map[string]int{
+				"col1|shard1": 1,
+				"col2|shard1": 1,
+				"col2|shard2": 1,
 			},
 			activeLeaderEligibleReplicasPerShard: map[string]int{
 				"col1|shard1": 1,
@@ -563,6 +602,7 @@ func TestFindSolrNodeContents(t *testing.T) {
 			activeReplicasPerShard: map[string]int{
 				"col2|shard1": 1,
 			},
+			leaderEligibleReplicasPerShard:       map[string]int{},
 			activeLeaderEligibleReplicasPerShard: map[string]int{},
 			downReplicasPerShard:                 map[string]int{},
 			overseerLeader:                       false,
@@ -580,6 +620,10 @@ func TestFindSolrNodeContents(t *testing.T) {
 			activeReplicasPerShard: map[string]int{
 				"col2|shard2": 2,
 			},
+			leaderEligibleReplicasPerShard: map[string]int{
+				"col1|shard2": 1,
+				"col2|shard2": 2,
+			},
 			activeLeaderEligibleReplicasPerShard: map[string]int{
 				"col2|shard2": 2,
 			},
@@ -594,6 +638,7 @@ func TestFindSolrNodeContents(t *testing.T) {
 			notDownReplicas:                      0,
 			totalReplicasPerShard:                map[string]int{},
 			activeReplicasPerShard:               map[string]int{},
+			leaderEligibleReplicasPerShard:       map[string]int{},
 			activeLeaderEligibleReplicasPerShard: map[string]int{},
 			downReplicasPerShard:                 map[string]int{},
 			overseerLeader:                       false,

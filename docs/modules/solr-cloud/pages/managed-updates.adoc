@@ -74,7 +74,7 @@ This maximum is calculated by taking the given, or default, xref:solr-cloud:solr
    The `maxShardReplicasUnavailable` calculation will take these replicas into account, as a starting point.
 ** If a pod contains non-active replicas, and the pod is chosen to be updated, then the pods that are already non-active will not be double counted for the `maxShardReplicasUnavailable` calculation.
 ** `PULL` replicas cannot become leader, so at least one `NRT` or `TLOG` replica of each shard is kept active, whatever the `maxShardReplicasUnavailable`.
-   This does not apply to shards with a single `NRT` or `TLOG` replica, or when `maxShardReplicasUnavailable` is `0`.
+   This does not apply when a single pod hosts all `NRT` and `TLOG` replicas of the shard, or when `maxShardReplicasUnavailable` is `0`.
 
 == Triggering a Manual Rolling Restart
 
