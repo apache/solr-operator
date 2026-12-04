@@ -46,9 +46,11 @@ var (
 	cfg       *rest.Config
 	logger    logr.Logger
 	k8sClient client.Client // You'll be using this client in your tests.
-	testEnv   *envtest.Environment
-	ctx       context.Context
-	cancel    context.CancelFunc
+	// The client the reconcilers use, which records the writes they send
+	reconcilerClient *writeRecordingClient
+	testEnv          *envtest.Environment
+	ctx              context.Context
+	cancel           context.CancelFunc
 )
 
 func TestAPIs(t *testing.T) {
@@ -106,20 +108,21 @@ var _ = BeforeSuite(func(ctx context.Context) {
 
 	// Start up Reconcilers
 	By("starting the reconcilers")
+	reconcilerClient = &writeRecordingClient{Client: k8sManager.GetClient()}
 	Expect((&SolrCloudReconciler{
-		Client:   k8sManager.GetClient(),
+		Client:   reconcilerClient,
 		Scheme:   k8sManager.GetScheme(),
 		Recorder: k8sManager.GetEventRecorderFor("solr-operator"),
 	}).SetupWithManager(k8sManager)).To(Succeed())
 
 	Expect((&SolrPrometheusExporterReconciler{
-		Client:   k8sManager.GetClient(),
+		Client:   reconcilerClient,
 		Scheme:   k8sManager.GetScheme(),
 		Recorder: k8sManager.GetEventRecorderFor("solr-operator"),
 	}).SetupWithManager(k8sManager)).To(Succeed())
 
 	Expect((&SolrBackupReconciler{
-		Client:   k8sManager.GetClient(),
+		Client:   reconcilerClient,
 		Scheme:   k8sManager.GetScheme(),
 		Recorder: k8sManager.GetEventRecorderFor("solr-operator"),
 	}).SetupWithManager(k8sManager)).To(Succeed())
@@ -130,6 +133,14 @@ var _ = BeforeSuite(func(ctx context.Context) {
 		Expect(err).ToNot(HaveOccurred(), "failed to run manager")
 	}()
 
+})
+
+// Every Update the operator sends should change the object it is sent for.
+// One that does not means the operator's comparison misses a default that Kubernetes fills in, so the operator would
+// send that same Update on every reconcile. The operator logs which field it thinks changed, just before the Update.
+var _ = AfterEach(func() {
+	Expect(reconcilerClient.takeNoOpUpdates()).To(BeEmpty(), "The operator sent Updates that did not change anything. "+
+		"Look for the \"Update required because field changed\" log just before each one to find the field that is compared wrongly")
 })
 
 var _ = AfterSuite(func() {
