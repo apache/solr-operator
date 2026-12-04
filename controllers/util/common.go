@@ -239,7 +239,10 @@ func CopyServiceFields(from, to *corev1.Service, logger logr.Logger) bool {
 		to.Spec.SessionAffinity = from.Spec.SessionAffinity
 	}
 
-	if !DeepEqualWithNils(to.Spec.SessionAffinityConfig, from.Spec.SessionAffinityConfig) {
+	// Kubernetes defaults SessionAffinityConfig when the SessionAffinity is "ClientIP", so in that case only reconcile it when a
+	// value is explicitly desired. Otherwise it has to be removed, since it is only allowed with "ClientIP" session affinity.
+	if (from.Spec.SessionAffinityConfig != nil || to.Spec.SessionAffinity != corev1.ServiceAffinityClientIP) &&
+		!DeepEqualWithNils(to.Spec.SessionAffinityConfig, from.Spec.SessionAffinityConfig) {
 		requireUpdate = true
 		logger.Info("Update required because field changed", "field", "Spec.SessionAffinityConfig", "from", to.Spec.SessionAffinityConfig, "to", from.Spec.SessionAffinityConfig)
 		to.Spec.SessionAffinityConfig = from.Spec.SessionAffinityConfig
@@ -569,6 +572,8 @@ func CopyPodContainers(fromPtr, toPtr *[]corev1.Container, basePath string, logg
 				to[i].Name = from[i].Name
 			}
 
+			keepContainerDefaults(&from[i], &to[i])
+
 			if !DeepEqualWithNils(to[i].Image, from[i].Image) {
 				requireUpdate = true
 				logger.Info("Update required because field changed", "field", containerBasePath+"Image", "from", to[i].Image, "to", from[i].Image)
@@ -689,6 +694,8 @@ func CopyPodVolumes(fromPtr, toPtr *[]corev1.Volume, basePath string, logger log
 				to[i].Name = from[i].Name
 			}
 
+			keepVolumeSourceDefaults(&from[i].VolumeSource, &to[i].VolumeSource)
+
 			if !DeepEqualWithNils(to[i].VolumeSource, from[i].VolumeSource) {
 				requireUpdate = true
 				logger.Info("Update required because field changed", "field", containerBasePath+"VolumeSource", "from", to[i].VolumeSource, "to", from[i].VolumeSource)
@@ -697,6 +704,122 @@ func CopyPodVolumes(fromPtr, toPtr *[]corev1.Volume, basePath string, logger log
 		}
 	}
 	return requireUpdate
+}
+
+// Kubernetes fills in defaults for many of the fields of containers and volumes that are left unset, e.g. in a custom
+// probe or volume. The functions below copy those fields from what is found in the cluster to the desired value, wherever
+// the desired value leaves them unset, so that they are only reconciled when a value is explicitly desired.
+// Otherwise, the operator will endlessly try to unset the defaults.
+
+func keepContainerDefaults(from, to *corev1.Container) {
+	if len(from.Env) == len(to.Env) {
+		for i := range from.Env {
+			if from.Env[i].ValueFrom != nil && to.Env[i].ValueFrom != nil {
+				keepFieldRefDefaults(from.Env[i].ValueFrom.FieldRef, to.Env[i].ValueFrom.FieldRef)
+			}
+		}
+	}
+	keepProbeDefaults(from.LivenessProbe, to.LivenessProbe)
+	keepProbeDefaults(from.ReadinessProbe, to.ReadinessProbe)
+	keepProbeDefaults(from.StartupProbe, to.StartupProbe)
+	if from.Lifecycle != nil && to.Lifecycle != nil {
+		keepLifecycleHandlerDefaults(from.Lifecycle.PostStart, to.Lifecycle.PostStart)
+		keepLifecycleHandlerDefaults(from.Lifecycle.PreStop, to.Lifecycle.PreStop)
+	}
+}
+
+func keepProbeDefaults(from, to *corev1.Probe) {
+	if from == nil || to == nil {
+		return
+	}
+	if from.TimeoutSeconds == 0 {
+		from.TimeoutSeconds = to.TimeoutSeconds
+	}
+	if from.PeriodSeconds == 0 {
+		from.PeriodSeconds = to.PeriodSeconds
+	}
+	if from.SuccessThreshold == 0 {
+		from.SuccessThreshold = to.SuccessThreshold
+	}
+	if from.FailureThreshold == 0 {
+		from.FailureThreshold = to.FailureThreshold
+	}
+	keepHTTPGetDefaults(from.HTTPGet, to.HTTPGet)
+	if from.GRPC != nil && to.GRPC != nil && from.GRPC.Service == nil {
+		from.GRPC.Service = to.GRPC.Service
+	}
+}
+
+func keepLifecycleHandlerDefaults(from, to *corev1.LifecycleHandler) {
+	if from != nil && to != nil {
+		keepHTTPGetDefaults(from.HTTPGet, to.HTTPGet)
+	}
+}
+
+func keepHTTPGetDefaults(from, to *corev1.HTTPGetAction) {
+	if from != nil && to != nil && from.Scheme == "" {
+		from.Scheme = to.Scheme
+	}
+}
+
+func keepFieldRefDefaults(from, to *corev1.ObjectFieldSelector) {
+	if from != nil && to != nil && from.APIVersion == "" {
+		from.APIVersion = to.APIVersion
+	}
+}
+
+func keepDownwardAPIItemDefaults(from, to []corev1.DownwardAPIVolumeFile) {
+	if len(from) == len(to) {
+		for i := range from {
+			keepFieldRefDefaults(from[i].FieldRef, to[i].FieldRef)
+		}
+	}
+}
+
+func keepVolumeSourceDefaults(from, to *corev1.VolumeSource) {
+	// A volume without a source is an emptyDir
+	if reflect.DeepEqual(*from, corev1.VolumeSource{}) && to.EmptyDir != nil {
+		from.EmptyDir = to.EmptyDir
+	}
+	if from.ConfigMap != nil && to.ConfigMap != nil && from.ConfigMap.DefaultMode == nil {
+		from.ConfigMap.DefaultMode = to.ConfigMap.DefaultMode
+	}
+	if from.Secret != nil && to.Secret != nil && from.Secret.DefaultMode == nil {
+		from.Secret.DefaultMode = to.Secret.DefaultMode
+	}
+	if from.DownwardAPI != nil && to.DownwardAPI != nil {
+		if from.DownwardAPI.DefaultMode == nil {
+			from.DownwardAPI.DefaultMode = to.DownwardAPI.DefaultMode
+		}
+		keepDownwardAPIItemDefaults(from.DownwardAPI.Items, to.DownwardAPI.Items)
+	}
+	if from.Projected != nil && to.Projected != nil {
+		if from.Projected.DefaultMode == nil {
+			from.Projected.DefaultMode = to.Projected.DefaultMode
+		}
+		if len(from.Projected.Sources) == len(to.Projected.Sources) {
+			for i := range from.Projected.Sources {
+				fromSource, toSource := &from.Projected.Sources[i], &to.Projected.Sources[i]
+				if fromSource.DownwardAPI != nil && toSource.DownwardAPI != nil {
+					keepDownwardAPIItemDefaults(fromSource.DownwardAPI.Items, toSource.DownwardAPI.Items)
+				}
+				if fromSource.ServiceAccountToken != nil && toSource.ServiceAccountToken != nil && fromSource.ServiceAccountToken.ExpirationSeconds == nil {
+					fromSource.ServiceAccountToken.ExpirationSeconds = toSource.ServiceAccountToken.ExpirationSeconds
+				}
+			}
+		}
+	}
+	if from.HostPath != nil && to.HostPath != nil && from.HostPath.Type == nil {
+		from.HostPath.Type = to.HostPath.Type
+	}
+	if from.AzureDisk != nil && to.AzureDisk != nil {
+		if from.AzureDisk.CachingMode == nil {
+			from.AzureDisk.CachingMode = to.AzureDisk.CachingMode
+		}
+		if from.AzureDisk.Kind == nil {
+			from.AzureDisk.Kind = to.AzureDisk.Kind
+		}
+	}
 }
 
 func CopyResources(from, to *corev1.ResourceRequirements, basePath string, logger logr.Logger) (requireUpdate bool) {

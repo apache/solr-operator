@@ -170,7 +170,7 @@ func (r *SolrPrometheusExporterReconciler) Reconcile(ctx context.Context, req ct
 			// Update the found ConfigMap and write the result back if there are any changes
 			if needsUpdate && err == nil {
 				configMapLogger.Info("Updating ConfigMap")
-				err = r.Update(ctx, foundConfigMap)
+				err = updateResource(ctx, r.Client, foundConfigMap, configMapLogger)
 			}
 		}
 		if err != nil {
@@ -198,7 +198,7 @@ func (r *SolrPrometheusExporterReconciler) Reconcile(ctx context.Context, req ct
 		// Update the found Metrics Service and write the result back if there are any changes
 		if needsUpdate && err == nil {
 			serviceLogger.Info("Updating Service")
-			err = r.Update(ctx, foundMetricsService)
+			err = updateResource(ctx, r.Client, foundMetricsService, serviceLogger)
 		}
 	}
 	if err != nil {
@@ -276,7 +276,7 @@ func (r *SolrPrometheusExporterReconciler) Reconcile(ctx context.Context, req ct
 		// Update the found Metrics Service and write the result back if there are any changes
 		if needsUpdate && err == nil {
 			deploymentLogger.Info("Updating Deployment")
-			err = r.Update(ctx, foundDeploy)
+			err = updateResource(ctx, r.Client, foundDeploy, deploymentLogger)
 		}
 		ready = foundDeploy.Status.ReadyReplicas > 0
 	}
