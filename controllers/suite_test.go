@@ -21,6 +21,7 @@ import (
 	"context"
 	"github.com/go-logr/logr"
 	zkApi "github.com/pravega/zookeeper-operator/api/v1beta1"
+	"os"
 	"path/filepath"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"testing"
@@ -54,7 +55,13 @@ var (
 func TestAPIs(t *testing.T) {
 	RegisterFailHandler(Fail)
 
-	RunSpecs(t, "Controller Suite")
+	// "make unit-tests" saves machine-readable reports of the run next to the test output
+	_, reporterConfig := GinkgoConfiguration()
+	if outputDir := os.Getenv("UNIT_TEST_OUTPUT_DIR"); outputDir != "" {
+		reporterConfig.JUnitReport = filepath.Join(outputDir, "junit.xml")
+		reporterConfig.JSONReport = filepath.Join(outputDir, "report.json")
+	}
+	RunSpecs(t, "Controller Suite", reporterConfig)
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {
