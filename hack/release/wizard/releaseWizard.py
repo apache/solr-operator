@@ -137,6 +137,7 @@ def expand_jinja(text, vars=None):
         # Functions, so that the dist area is only listed by the templates that need it
         'dist_versions': state.get_dist_versions,
         'dist_versions_to_delete': state.get_dist_versions_to_delete,
+        'dist_versions_to_keep': state.get_dist_versions_to_keep,
         'home': os.path.expanduser("~")
     })
     global_vars.update(state.get_todo_states())
@@ -455,18 +456,19 @@ class ReleaseState:
         versions = [m.group(1) for m in map(matcher.match, output.splitlines()) if m]
         return sorted(versions, key=lambda ver: (Version.parse(ver).major, Version.parse(ver).minor, Version.parse(ver).bugfix))
 
-    def get_dist_versions_to_delete(self):
-        # Keep the newest patch release of each of the two newest minor lines
-        dist_versions = self.get_dist_versions()
-        versions = set(dist_versions) | {self.release_version}
+    def get_dist_versions_to_keep(self):
+        # The newest patch release of each of the two newest minor lines, newest first
         newest_per_line = {}
-        for ver in versions:
+        for ver in set(self.get_dist_versions()) | {self.release_version}:
             v = Version.parse(ver)
             line = (v.major, v.minor)
             if line not in newest_per_line or v.gt(Version.parse(newest_per_line[line])):
                 newest_per_line[line] = ver
-        to_keep = [newest_per_line[line] for line in sorted(newest_per_line, reverse=True)[:2]]
-        return [ver for ver in dist_versions if ver not in to_keep]
+        return [newest_per_line[line] for line in sorted(newest_per_line, reverse=True)[:2]]
+
+    def get_dist_versions_to_delete(self):
+        to_keep = self.get_dist_versions_to_keep()
+        return [ver for ver in self.get_dist_versions() if ver not in to_keep]
 
     def get_main_version(self):
         v = Version.parse(self.get_latest_version())
