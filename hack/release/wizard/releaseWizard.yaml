@@ -1624,37 +1624,6 @@ groups:
       (You can hit "edit" on a previous release, to get the markdown version of the notes to copy.)
     links:
       - https://github.com/apache/solr-operator/releases
-  - !Todo
-    id: migrate_docs_to_gh_pages
-    title: Migrate documentation to github pages.
-    commands: !Commands
-      root_folder: '{{ git_checkout_folder }}'
-      commands_text: Run these commands to copy the documentation to the repo's Github Pages site.
-      commands:
-        - !Command
-          cmd: git checkout gh-pages
-          stdout: true
-        - !Command
-          cmd: git rm -r *
-          comment: Delete all current docs
-          tee: true
-        - !Command
-          cmd: git restore --staged _config.yml && git checkout _config.yml
-          comment: Un-delete the github pages config file
-          stdout: true
-        - !Command
-          cmd: git checkout {{ release_version }} -- LICENSE NOTICE README.md docs example .gitignore
-          comment: Checkout relevant docs & examples from the release tag.
-          stdout: true
-        - !Command
-          cmd: git status
-          stdout: true
-          logfile: github-pages-status.log
-          comment: Make sure that the git changes look good, and that the _config.yml is not altered.
-        - !Command
-          cmd: git commit -a -m "Upgrade documentation for {{ release_version }} release" && git push origin gh-pages
-          stdout: true
-          logfile: github-pages-push.log
 - !TodoGroup
   id: announce
   title: Announce the release
