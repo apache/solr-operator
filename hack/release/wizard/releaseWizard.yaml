@@ -1721,19 +1721,19 @@ groups:
     title: Move old releases to archive
     description: |
       Shortly after new releases are uploaded, they are automatically copied to the archives.
-      Only the latest point release from each active branch should be kept under the Solr PMC
-      svnpubsub areas `dist/releases/solr/solr-operator`. Older releases can be
-      safely deleted, since they are already backed up in the archives.
+      Only the newest patch release of each of the two newest minor lines (e.g. v0.10.1 and v0.9.2)
+      should be kept in the Solr PMC svnpubsub area `dist/release/solr/solr-operator`. Older releases
+      can be safely deleted, since they are already backed up in https://archive.apache.org/dist/solr/solr-operator/.
 
-      Currently these versions are in the ASF releases:
+      Currently these versions are in dist/release/solr/solr-operator:
 
-      *{{ released_versions|join(', ') }}*
+      *{{ dist_versions()|join(', ') }}*
 
       The commands below will remove old versions automatically. If this suggestion is wrong,
       please do *not* execute the commands automatically, but edit the command and run manually.
       Versions to be deleted from the distribution directory repo are:
 
-      *{{ released_versions_to_delete|join(', ') }}*
+      *{{ dist_versions_to_delete()|join(', ') }}*
 
     commands: !Commands
       root_folder: '{{ git_checkout_folder }}'
@@ -1744,5 +1744,5 @@ groups:
       commands:
       - !Command
         cmd: |
-          svn rm -m "Move old Solr Operator releases to archive"{% for ver in released_versions_to_delete %}  https://dist.apache.org/repos/dist/release/solr/solr-operator/{{ ver }}{% endfor %}
+          {% if dist_versions_to_delete() %}svn rm -m "Move old Solr Operator releases to archive"{% for ver in dist_versions_to_delete() %}  https://dist.apache.org/repos/dist/release/solr/solr-operator/{{ ver }}{% endfor %}{% else %}echo "No old releases to delete"{% endif %}
         logfile: svn-rm-solr-operator.log

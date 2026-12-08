@@ -134,8 +134,9 @@ def expand_jinja(text, vars=None):
         'latest_version': state.get_latest_version(),
         'latest_lts_version': state.get_latest_lts_version(),
         'main_version': state.get_main_version(),
-        'released_versions': state.get_released_versions(),
-        'released_versions_to_delete': state.get_released_versions_to_delete(),
+        # Functions, so that the dist area is only listed by the templates that need it
+        'dist_versions': state.get_dist_versions,
+        'dist_versions_to_delete': state.get_dist_versions_to_delete,
         'home': os.path.expanduser("~")
     })
     global_vars.update(state.get_todo_states())
@@ -448,21 +449,24 @@ class ReleaseState:
             state.released_versions = versions
         return state.released_versions
 
-    def get_released_versions_to_delete(self):
-        versions = self.get_released_versions()
-        to_keep = versions
-        if state.release_type == 'major':
-          to_keep = [self.release_version, self.get_latest_version()]
-        if state.release_type == 'minor':
-          to_keep = [self.release_version, self.get_latest_lts_version()]
-        if state.release_type == 'bugfix':
-          if Version.parse(state.release_version).major == Version.parse(state.get_latest_version()).major:
-            to_keep = [self.release_version, self.get_latest_lts_version()]
-          elif Version.parse(state.release_version).major == Version.parse(state.get_latest_lts_version()).major:
-            to_keep = [self.get_latest_version(), self.release_version]
-          else:
-            raise Exception("Release version %s must have same major version as current minor or lts release")
-        return [ver for ver in versions if ver not in to_keep]
+    def get_dist_versions(self):
+        output = run('svn ls --non-interactive https://dist.apache.org/repos/dist/release/solr/solr-operator/')
+        matcher = re.compile(r'^(v\d+\.\d+\.\d+)/$')
+        versions = [m.group(1) for m in map(matcher.match, output.splitlines()) if m]
+        return sorted(versions, key=lambda ver: (Version.parse(ver).major, Version.parse(ver).minor, Version.parse(ver).bugfix))
+
+    def get_dist_versions_to_delete(self):
+        # Keep the newest patch release of each of the two newest minor lines
+        dist_versions = self.get_dist_versions()
+        versions = set(dist_versions) | {self.release_version}
+        newest_per_line = {}
+        for ver in versions:
+            v = Version.parse(ver)
+            line = (v.major, v.minor)
+            if line not in newest_per_line or v.gt(Version.parse(newest_per_line[line])):
+                newest_per_line[line] = ver
+        to_keep = [newest_per_line[line] for line in sorted(newest_per_line, reverse=True)[:2]]
+        return [ver for ver in dist_versions if ver not in to_keep]
 
     def get_main_version(self):
         v = Version.parse(self.get_latest_version())
