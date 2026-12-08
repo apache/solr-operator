@@ -1330,27 +1330,6 @@ groups:
       The task will attempt to fetch https://dlcdn.apache.org/solr/solr-operator/{{ release_version }}/solr-operator-{{ release_version }}.tgz.asc
       to validate the ASF repo.
       If the check fails, please re-run the task, until it succeeds.
-  - !Todo
-    id: check_artifact_hub
-    title: Check state of ArtifactHub entries
-    depends:
-      - publish_docker_image
-      - publish_helm_charts_oci
-      - publish_website
-    description: |
-      Check to make sure that ArtifactHub has successfully loaded the {{ release_version }} version of the Solr Operator and Solr Helm Charts.
-      Mark this as complete when you have confirmed all aspects of the chart in artifactHub.
-
-      The ChangeLog is very finicky, so make sure that it renders correctly.
-
-      ArtifactHub tracks the Helm repository at https://solr.apache.org/charts, so the new version
-      only shows up once the website, with the updated index.yaml, has been published. The index
-      entries point at the OCI copies on ghcr.io, which ArtifactHub downloads to read the charts.
-      If the new version does not appear after the next ArtifactHub scan (up to ~30 minutes), check
-      the repository's tracking errors on ArtifactHub (control panel > repositories) before anything else.
-    links:
-      - https://artifacthub.io/packages/helm/apache-solr/solr-operator
-      - https://artifacthub.io/packages/helm/apache-solr/solr
 - !TodoGroup
   id: website
   title: Update the website
@@ -1615,6 +1594,27 @@ groups:
       - https://ci2.apache.org/#/builders/3
       - https://solr.apache.org
       - https://solr.apache.org/operator
+  - !Todo
+    id: check_artifact_hub
+    title: Check state of ArtifactHub entries
+    depends:
+      - publish_docker_image
+      - publish_helm_charts_oci
+      - publish_website
+    description: |
+      Check to make sure that ArtifactHub has successfully loaded the {{ release_version }} version of the Solr Operator and Solr Helm Charts.
+      Mark this as complete when you have confirmed all aspects of the chart in artifactHub.
+
+      The ChangeLog is very finicky, so make sure that it renders correctly.
+
+      ArtifactHub tracks the Helm repository at https://solr.apache.org/charts, so the new version
+      only shows up once the website, with the updated index.yaml, has been published. The index
+      entries point at the OCI copies on ghcr.io, which ArtifactHub downloads to read the charts.
+      If the new version does not appear after the next ArtifactHub scan (up to ~30 minutes), check
+      the repository's tracking errors on ArtifactHub (control panel > repositories) before anything else.
+    links:
+      - https://artifacthub.io/packages/helm/apache-solr/solr-operator
+      - https://artifacthub.io/packages/helm/apache-solr/solr
   - !Todo
     id: create_github_release
     title: Create a Github Release
