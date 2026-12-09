@@ -24,8 +24,8 @@ spec:
   customSolrKubeOptions:
     podOptions:
       nodeSelector:
-        beta.kubernetes.io/os: linux
-        beta.kubernetes.io/arch: amd64
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
       tolerations:
         - effect: NoSchedule
           key: node-restriction.kubernetes.io/workloads
@@ -48,8 +48,8 @@ spec:
       replicas: 1
       zookeeperPodPolicy:
         nodeSelector:
-          beta.kubernetes.io/os: linux
-          beta.kubernetes.io/arch: amd64
+          kubernetes.io/os: linux
+          kubernetes.io/arch: amd64
         tolerations:
           - effect: NoSchedule
             key: node-restriction.kubernetes.io/workloads
