@@ -55,6 +55,13 @@ annotations:
   # Allowed syntax is described at: https://artifacthub.io/docs/topics/annotations/helm/#example
   # 'kind' accepts values: "added", "changed", "deprecated", "removed", "fixed" and "security"
   artifacthub.io/changes: |
+    - kind: changed
+      description: Changing podPort of an existing SolrCloud is not supported. The operator now records a PodPortChangeNotSupported warning event and stops reconciling the SolrCloud until podPort is set back, instead of restarting every pod without migrating its replicas
+      links:
+        - name: GitHub Issue
+          url: https://github.com/apache/solr-operator/issues/847
+        - name: GitHub PR
+          url: https://github.com/apache/solr-operator/pull/906
     - kind: fixed
       description: The operator no longer keeps ownership of SolrCloud and SolrPrometheusExporter fields, including the ones it defaults such as the image tag, which broke `helm upgrade` with Helm 4's server-side apply. The init and sidecar container lists that earlier versions took over are handed back to the applier, so that leaving them out removes them
       links:
