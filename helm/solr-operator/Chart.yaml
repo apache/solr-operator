@@ -73,6 +73,13 @@ annotations:
           url: https://github.com/apache/solr-operator/issues/799
         - name: Github PR
           url: https://github.com/apache/solr-operator/pull/854
+    - kind: added
+      description: The operator can manage a PodMonitor for a SolrCloud, so that Prometheus scrapes the metrics endpoint of every Solr pod. Requires Solr 10 and the Prometheus Operator CRDs, and adds RBAC permissions for podmonitors
+      links:
+        - name: GitHub Issue
+          url: https://github.com/apache/solr-operator/issues/820
+        - name: GitHub PR
+          url: https://github.com/apache/solr-operator/pull/880
   artifacthub.io/images: |
     - name: solr-operator
       image: apache/solr-operator:v0.11.0-prerelease
