@@ -254,6 +254,10 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	r.reconcilePodMonitorBestEffort(ctx, instance, logger, &requeueOrNot)
+	if instance.UsesPrometheusScrapeAnnotations() && instance.SolrVersionBelow("10") {
+		r.Recorder.Eventf(instance, corev1.EventTypeWarning, "UnsupportedSolrVersion",
+			"Not adding prometheus.io/* scrape annotations to the Solr pods: Solr versions before 10 do not serve the Solr 10 metrics format at %s. Use a SolrPrometheusExporter instead.", util.SolrMetricsPath)
+	}
 
 	// Use a map to hold additional config info that gets determined during reconcile
 	// needed for creating the STS and supporting objects (secrets, config maps, and so on)
@@ -1094,18 +1098,14 @@ func (r *SolrCloudReconciler) reconcilePodMonitor(ctx context.Context, instance 
 		return nil
 	}
 
-	// TODO: Gate this on Solr 10, once #827 has landed and the operator can parse the Solr version.
-	// Solr 9 serves no prometheus-format metrics, so scraping it only produces errors. Deleting rather
-	// than skipping also covers a SolrCloud downgraded from Solr 10 back to Solr 9.
-	//
-	//	if major, err := instance.SolrMajorVersion(); err != nil {
-	//		return err
-	//	} else if major < 10 {
-	//		msg := fmt.Sprintf("Not creating a PodMonitor: Solr %d does not serve prometheus-format metrics at %s. Use a SolrPrometheusExporter instead.", major, util.SolrMetricsPath)
-	//		logger.Error(nil, msg)
-	//		r.Recorder.Event(instance, corev1.EventTypeWarning, "UnsupportedSolrVersion", msg)
-	//		return r.deletePodMonitor(ctx, instance, logger)
-	//	}
+	// Solr 9 does not serve the Solr 10 metrics format, so scraping it only produces errors or other metrics.
+	// Deleting rather than skipping also covers a SolrCloud downgraded from Solr 10 back to Solr 9.
+	if instance.SolrVersionBelow("10") {
+		msg := fmt.Sprintf("Not creating a PodMonitor: Solr versions before 10 do not serve the Solr 10 metrics format at %s. Use a SolrPrometheusExporter instead.", util.SolrMetricsPath)
+		logger.Error(nil, msg)
+		r.Recorder.Event(instance, corev1.EventTypeWarning, "UnsupportedSolrVersion", msg)
+		return r.deletePodMonitor(ctx, instance, logger)
+	}
 
 	podMonitor := util.GeneratePodMonitor(instance)
 	podMonitorLogger := logger.WithValues("podMonitor", podMonitor.Name)

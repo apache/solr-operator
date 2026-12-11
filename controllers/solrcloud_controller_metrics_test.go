@@ -41,6 +41,7 @@ var _ = FDescribe("SolrCloud controller - Metrics", func() {
 				Namespace: "default",
 			},
 			Spec: solrv1beta1.SolrCloudSpec{
+				SolrImage: &solrv1beta1.ContainerImage{Tag: "10.0.0"},
 				ZookeeperRef: &solrv1beta1.ZookeeperRef{
 					ConnectionInfo: &solrv1beta1.ZookeeperConnectionInfo{
 						InternalConnectionString: "host:7271",
@@ -85,6 +86,19 @@ var _ = FDescribe("SolrCloud controller - Metrics", func() {
 			Expect(podAnnotations).To(HaveKeyWithValue("prometheus.io/path", "/solr/admin/metrics"), "Wrong scrape path on the Solr pods")
 			Expect(podAnnotations).To(HaveKeyWithValue("prometheus.io/port", "8983"), "Wrong scrape port on the Solr pods")
 			Expect(podAnnotations).To(HaveKeyWithValue("prometheus.io/param-wt", "prometheus"), "The metrics API must be asked for the Prometheus format")
+		})
+	})
+
+	FContext("Prometheus scrape annotations - Solr 9", func() {
+		BeforeEach(func() {
+			solrCloud.Spec.SolrImage.Tag = "9.11.0"
+			solrCloud.Spec.Prometheus = solrv1beta1.SolrPrometheusOptions{
+				ScrapeAnnotations: &solrv1beta1.SolrPrometheusScrapeAnnotationsOptions{Enable: ptr.To(true)},
+			}
+		})
+		FIt("does not annotate the Solr pods", func(ctx context.Context) {
+			statefulSet := expectStatefulSet(ctx, solrCloud, solrCloud.StatefulSetName())
+			Expect(statefulSet.Spec.Template.Annotations).To(Not(HaveKey("prometheus.io/scrape")), "Solr 9 does not serve the Solr 10 metrics format, so its pods should not be annotated for scraping")
 		})
 	})
 

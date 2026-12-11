@@ -70,12 +70,13 @@ func podMonitorFixtureWithInterceptors(t *testing.T, instance *solrv1beta1.SolrC
 	}
 }
 
-// podMonitorCloud returns a defaulted SolrCloud, with a PodMonitor enabled when wanted
+// podMonitorCloud returns a defaulted Solr 10 SolrCloud, with a PodMonitor enabled when wanted
 func podMonitorCloud(t *testing.T, podMonitor *solrv1beta1.SolrPodMonitorOptions) *solrv1beta1.SolrCloud {
 	t.Helper()
 	instance := &solrv1beta1.SolrCloud{
 		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
 		Spec: solrv1beta1.SolrCloudSpec{
+			SolrImage: &solrv1beta1.ContainerImage{Tag: "10.0.0"},
 			ZookeeperRef: &solrv1beta1.ZookeeperRef{
 				ConnectionInfo: &solrv1beta1.ZookeeperConnectionInfo{InternalConnectionString: "zoo-headless:2181"},
 			},
@@ -146,6 +147,25 @@ func TestPodMonitorIsDeletedWhenNoLongerEnabled(t *testing.T) {
 	// Reconciling a cloud that never wanted a PodMonitor must not fail on the missing object
 	instance.Spec.Prometheus.PodMonitor = nil
 	assert.NoError(t, r.reconcilePodMonitor(context.Background(), instance, logr.Discard()))
+}
+
+func TestPodMonitorIsNotManagedBeforeSolr10(t *testing.T) {
+	instance := podMonitorCloud(t, &solrv1beta1.SolrPodMonitorOptions{Enable: ptr.To(true)})
+	r := podMonitorFixture(t, instance)
+	require.NoError(t, r.reconcilePodMonitor(context.Background(), instance, logr.Discard()))
+	_, err := getPodMonitor(t, r, instance)
+	require.NoError(t, err, "The PodMonitor should have been created for Solr 10")
+
+	// The SolrCloud is downgraded to Solr 9, which does not serve the Solr 10 metrics format
+	instance.Spec.SolrImage.Tag = "9.11.0"
+	recorder := record.NewFakeRecorder(5)
+	r.Recorder = recorder
+	require.NoError(t, r.reconcilePodMonitor(context.Background(), instance, logr.Discard()))
+
+	_, err = getPodMonitor(t, r, instance)
+	assert.True(t, errors.IsNotFound(err), "The PodMonitor should have been deleted for Solr 9, got error: %v", err)
+	require.Len(t, recorder.Events, 1, "The SolrCloud should have gotten an event about the unsupported Solr version")
+	assert.Contains(t, <-recorder.Events, "UnsupportedSolrVersion", "Wrong event for a PodMonitor on Solr 9")
 }
 
 func TestPodMonitorNotControlledByTheCloudIsNotDeleted(t *testing.T) {
