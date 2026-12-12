@@ -951,13 +951,13 @@ groups:
 
       You can install the RC Solr Operator and Solr CRDs and an example Solr Cloud with:
         curl -sL0 "https://dist.apache.org/repos/dist/release/solr/KEYS" | gpg --import --quiet
-        # This will export your public keys into a format that helm can understand.
-        # Skip verification by removing "--verify" in the helm command below.
-        if ! (gpg --no-default-keyring --keyring=~/.gnupg/pubring.gpg --list-keys "{{ gpg_key | default("<gpg_key_id>", True) }}"); then gpg --export >~/.gnupg/pubring.gpg; fi
+        # This will export the release manager's public key into a keyring that helm can understand.
+        # Skip verification by removing "--verify --keyring ..." in the helm commands below.
+        gpg --export --export-options export-minimal "{{ gpg_key | default("<gpg_key_id>", True) }}" >/tmp/solr-operator-rc-keyring.gpg
         kubectl create -f https://dist.apache.org/repos/dist/dev/solr/solr-operator/{{ build_rc.rc_folder | default("<rc_folder>", True) }}/crds/all-with-dependencies.yaml || \
           kubectl replace -f https://dist.apache.org/repos/dist/dev/solr/solr-operator/{{ build_rc.rc_folder | default("<rc_folder>", True) }}/crds/all-with-dependencies.yaml
-        helm install --verify solr-operator apache-solr-rc/solr-operator --set image.tag={{ release_version }}-rc{{ rc_number }}
-        helm install --verify example apache-solr-rc/solr
+        helm install --verify --keyring /tmp/solr-operator-rc-keyring.gpg solr-operator apache-solr-rc/solr-operator --set image.tag={{ release_version }}-rc{{ rc_number }}
+        helm install --verify --keyring /tmp/solr-operator-rc-keyring.gpg example apache-solr-rc/solr
 
       You can run the full smoke tester directly with this command: (First checkout the {{ release_branch }} branch of the solr-operator)
 
@@ -1330,27 +1330,6 @@ groups:
       The task will attempt to fetch https://dlcdn.apache.org/solr/solr-operator/{{ release_version }}/solr-operator-{{ release_version }}.tgz.asc
       to validate the ASF repo.
       If the check fails, please re-run the task, until it succeeds.
-  - !Todo
-    id: check_artifact_hub
-    title: Check state of ArtifactHub entries
-    depends:
-      - publish_docker_image
-      - publish_helm_charts_oci
-      - publish_website
-    description: |
-      Check to make sure that ArtifactHub has successfully loaded the {{ release_version }} version of the Solr Operator and Solr Helm Charts.
-      Mark this as complete when you have confirmed all aspects of the chart in artifactHub.
-
-      The ChangeLog is very finicky, so make sure that it renders correctly.
-
-      ArtifactHub tracks the Helm repository at https://solr.apache.org/charts, so the new version
-      only shows up once the website, with the updated index.yaml, has been published. The index
-      entries point at the OCI copies on ghcr.io, which ArtifactHub downloads to read the charts.
-      If the new version does not appear after the next ArtifactHub scan (up to ~30 minutes), check
-      the repository's tracking errors on ArtifactHub (control panel > repositories) before anything else.
-    links:
-      - https://artifacthub.io/packages/helm/apache-solr/solr-operator
-      - https://artifacthub.io/packages/helm/apache-solr/solr
 - !TodoGroup
   id: website
   title: Update the website
@@ -1407,17 +1386,31 @@ groups:
     description: |
       We need to update the website so that the download pages list the new release.
 
-      Fortunately the only thing you need to change is a few variables in `pelicanconf.py`.
-      If you release a current latest release, change the `SOLR_OPERATOR_LATEST_RELEASE` and `SOLR_OPERATOR_LATEST_RELEASE_DATE`
-      variables.
-      If you relese a bugfix release for previous version, then change the `SOLR_OPERATOR_PREVIOUS_MAJOR_RELEASE` variable.
+      The only thing you need to change is three variables in `pelicanconf.py`.
+      The download page shows the latest release, and the last release of the previous minor line,
+      the same two versions that are kept in dist/release. Set them to:
+
+      {% set keep = dist_versions_to_keep() %}
+      {% set date = state.get_release_date() %}
+          SOLR_OPERATOR_LATEST_RELEASE = '{{ keep[0] }}'
+      {% if keep[0] == release_version %}
+          SOLR_OPERATOR_LATEST_RELEASE_DATE = {% if date %}datetime({{ date.year }}, {{ date.month }}, {{ date.day }}){% else %}datetime(<year>, <month>, <day>)  # the release date{% endif %}
+
+      {% else %}
+          SOLR_OPERATOR_LATEST_RELEASE_DATE = <unchanged>
+      {% endif %}
+          SOLR_OPERATOR_PREVIOUS_MAJOR_RELEASE = '{{ keep[1] if keep|length > 1 else '<unchanged>' }}'
+
+      Despite its name, SOLR_OPERATOR_PREVIOUS_MAJOR_RELEASE is the last release of the previous minor line,
+      e.g. v0.9.1 when v0.10.0 is the latest release.
+
     commands: !Commands
       root_folder: '{{ git_website_folder }}'
       commands_text: Edit pelicanconf.py to update version numbers
       commands:
         - !Command
           cmd: "{{ editor }} pelicanconf.py"
-          comment: Edit the pelicanconf.file. Make sure to include the "v" prefix in the version.
+          comment: Edit pelicanconf.py. Make sure to include the "v" prefix in the versions.
           stdout: true
         - !Command
           cmd: git commit -am "Update version variables for Solr Operator release {{ release_version }}"
@@ -1616,6 +1609,27 @@ groups:
       - https://solr.apache.org
       - https://solr.apache.org/operator
   - !Todo
+    id: check_artifact_hub
+    title: Check state of ArtifactHub entries
+    depends:
+      - publish_docker_image
+      - publish_helm_charts_oci
+      - publish_website
+    description: |
+      Check to make sure that ArtifactHub has successfully loaded the {{ release_version }} version of the Solr Operator and Solr Helm Charts.
+      Mark this as complete when you have confirmed all aspects of the chart in artifactHub.
+
+      The ChangeLog is very finicky, so make sure that it renders correctly.
+
+      ArtifactHub tracks the Helm repository at https://solr.apache.org/charts, so the new version
+      only shows up once the website, with the updated index.yaml, has been published. The index
+      entries point at the OCI copies on ghcr.io, which ArtifactHub downloads to read the charts.
+      If the new version does not appear after the next ArtifactHub scan (up to ~30 minutes), check
+      the repository's tracking errors on ArtifactHub (control panel > repositories) before anything else.
+    links:
+      - https://artifacthub.io/packages/helm/apache-solr/solr-operator
+      - https://artifacthub.io/packages/helm/apache-solr/solr
+  - !Todo
     id: create_github_release
     title: Create a Github Release
     description: |
@@ -1624,37 +1638,6 @@ groups:
       (You can hit "edit" on a previous release, to get the markdown version of the notes to copy.)
     links:
       - https://github.com/apache/solr-operator/releases
-  - !Todo
-    id: migrate_docs_to_gh_pages
-    title: Migrate documentation to github pages.
-    commands: !Commands
-      root_folder: '{{ git_checkout_folder }}'
-      commands_text: Run these commands to copy the documentation to the repo's Github Pages site.
-      commands:
-        - !Command
-          cmd: git checkout gh-pages
-          stdout: true
-        - !Command
-          cmd: git rm -r *
-          comment: Delete all current docs
-          tee: true
-        - !Command
-          cmd: git restore --staged _config.yml && git checkout _config.yml
-          comment: Un-delete the github pages config file
-          stdout: true
-        - !Command
-          cmd: git checkout {{ release_version }} -- LICENSE NOTICE README.md docs example .gitignore
-          comment: Checkout relevant docs & examples from the release tag.
-          stdout: true
-        - !Command
-          cmd: git status
-          stdout: true
-          logfile: github-pages-status.log
-          comment: Make sure that the git changes look good, and that the _config.yml is not altered.
-        - !Command
-          cmd: git commit -a -m "Upgrade documentation for {{ release_version }} release" && git push origin gh-pages
-          stdout: true
-          logfile: github-pages-push.log
 - !TodoGroup
   id: announce
   title: Announce the release
@@ -1752,19 +1735,19 @@ groups:
     title: Move old releases to archive
     description: |
       Shortly after new releases are uploaded, they are automatically copied to the archives.
-      Only the latest point release from each active branch should be kept under the Solr PMC
-      svnpubsub areas `dist/releases/solr/solr-operator`. Older releases can be
-      safely deleted, since they are already backed up in the archives.
+      Only the newest patch release of each of the two newest minor lines (e.g. v0.10.1 and v0.9.2)
+      should be kept in the Solr PMC svnpubsub area `dist/release/solr/solr-operator`. Older releases
+      can be safely deleted, since they are already backed up in https://archive.apache.org/dist/solr/solr-operator/.
 
-      Currently these versions are in the ASF releases:
+      Currently these versions are in dist/release/solr/solr-operator:
 
-      *{{ released_versions|join(', ') }}*
+      *{{ dist_versions()|join(', ') }}*
 
       The commands below will remove old versions automatically. If this suggestion is wrong,
       please do *not* execute the commands automatically, but edit the command and run manually.
       Versions to be deleted from the distribution directory repo are:
 
-      *{{ released_versions_to_delete|join(', ') }}*
+      *{{ dist_versions_to_delete()|join(', ') }}*
 
     commands: !Commands
       root_folder: '{{ git_checkout_folder }}'
@@ -1775,5 +1758,5 @@ groups:
       commands:
       - !Command
         cmd: |
-          svn rm -m "Move old Solr Operator releases to archive"{% for ver in released_versions_to_delete %}  https://dist.apache.org/repos/dist/release/solr/solr-operator/{{ ver }}{% endfor %}
+          {% if dist_versions_to_delete() %}svn rm -m "Move old Solr Operator releases to archive"{% for ver in dist_versions_to_delete() %}  https://dist.apache.org/repos/dist/release/solr/solr-operator/{{ ver }}{% endfor %}{% else %}echo "No old releases to delete"{% endif %}
         logfile: svn-rm-solr-operator.log

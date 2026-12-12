@@ -222,27 +222,32 @@ docker exec "${CLUSTER_NAME}-control-plane" bash -c "mkdir -p /tmp/backup"
 echo "Import Solr Keys"
 curl -sL0 "https://dist.apache.org/repos/dist/release/solr/KEYS" | gpg --import --quiet
 
-# First generate the old-style public key ring, if it doesn't already exist and contain the information we want.
-# Only do this if a GPG Key was provided
-VERIFY_OR_NOT=""
+# Helm cannot read the gpg keybox, so export only the release key into a temporary old-style keyring.
+# Exporting every key fails, because Helm rejects some keys in a full keyring
+# ("Cannot have multiple embedded signatures"). Only do this if a GPG Key was provided.
+VERIFY_OR_NOT=()
 if [[ -n "${GPG_KEY:-}" ]]; then
-  VERIFY_OR_NOT="--verify"
-  if ! (gpg --no-default-keyring --keyring=~/.gnupg/pubring.gpg --list-keys "${GPG_KEY}"); then
-    gpg --export >~/.gnupg/pubring.gpg
+  KEYRING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/solr-operator-smoke-keyring-XXXXXX")
+  trap 'rm -rf "${KEYRING_DIR}"' EXIT
+  KEYRING="${KEYRING_DIR}/pubring.gpg"
+  gpg --export --export-options export-minimal "${GPG_KEY}" >"${KEYRING}"
+  if [[ ! -s "${KEYRING}" ]]; then
+    echo "Could not export the public key '${GPG_KEY}' for helm" >&2 && exit 1
   fi
+  VERIFY_OR_NOT=(--verify --keyring "${KEYRING}")
 fi
 
 add_solr_helm_repo
 
 # Install the Solr Operator
 kubectl create -f "${LOCATION}/crds/all-with-dependencies.yaml" || kubectl replace -f "${LOCATION}/crds/all-with-dependencies.yaml"
-helm install --kube-context "${KUBE_CONTEXT}" ${VERIFY_OR_NOT} solr-operator "${OP_HELM_CHART}" ${CHART_VERSION_ARG[@]+"${CHART_VERSION_ARG[@]}"} \
+helm install --kube-context "${KUBE_CONTEXT}" ${VERIFY_OR_NOT[@]+"${VERIFY_OR_NOT[@]}"} solr-operator "${OP_HELM_CHART}" ${CHART_VERSION_ARG[@]+"${CHART_VERSION_ARG[@]}"} \
     --set-string image.tag="${IMAGE##*:}" \
     --set image.repository="${IMAGE%%:*}" \
     --set image.pullPolicy="${OPERATOR_PULL_POLICY}"
 
 printf "\nInstall a test Solr Cluster\n"
-helm install --kube-context "${KUBE_CONTEXT}" ${VERIFY_OR_NOT} example "${SOLR_HELM_CHART}" ${CHART_VERSION_ARG[@]+"${CHART_VERSION_ARG[@]}"} \
+helm install --kube-context "${KUBE_CONTEXT}" ${VERIFY_OR_NOT[@]+"${VERIFY_OR_NOT[@]}"} example "${SOLR_HELM_CHART}" ${CHART_VERSION_ARG[@]+"${CHART_VERSION_ARG[@]}"} \
     --set replicas=2 \
     --set image.repository="${SOLR_IMAGE%%:*}" \
     --set-string image.tag="${SOLR_IMAGE##*:}" \
@@ -364,7 +369,7 @@ fi
 
 printf "\nDo a rolling restart and make sure the cluster is healthy afterwards\n"
 add_solr_helm_repo
-helm upgrade --kube-context "${KUBE_CONTEXT}" ${VERIFY_OR_NOT} example "${SOLR_HELM_CHART}" ${CHART_VERSION_ARG[@]+"${CHART_VERSION_ARG[@]}"} --reuse-values  \
+helm upgrade --kube-context "${KUBE_CONTEXT}" ${VERIFY_OR_NOT[@]+"${VERIFY_OR_NOT[@]}"} example "${SOLR_HELM_CHART}" ${CHART_VERSION_ARG[@]+"${CHART_VERSION_ARG[@]}"} --reuse-values  \
     --set-string podOptions.annotations.restart="true"
 printf '\nWait for the rolling restart to begin.\n\n'
 grep -q "2              [[:digit:]]       [[:digit:]]            0" <(exec kubectl get solrcloud example -w); kill $!

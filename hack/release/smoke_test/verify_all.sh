@@ -74,11 +74,16 @@ echo "Import Solr Keys"
 curl -sL0 "https://dist.apache.org/repos/dist/release/solr/KEYS" | gpg --import --quiet
 
 
-# First generate the old-style public key ring, if it doesn't already exist and contain the information we want.
-# Only do this if a GPG Key was provided
+# Helm cannot read the gpg keybox, so export only the release key into a temporary old-style keyring.
+# Exporting every key fails, because Helm rejects some keys in a full keyring
+# ("Cannot have multiple embedded signatures"). Only do this if a GPG Key was provided.
+KEYRING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/solr-operator-smoke-keyring-XXXXXX")
+trap 'rm -rf "${KEYRING_DIR}"' EXIT
+KEYRING="${KEYRING_DIR}/pubring.gpg"
 if [[ -n "${GPG_KEY:-}" ]]; then
-  if ! (gpg --no-default-keyring --keyring=~/.gnupg/pubring.gpg --list-keys "${GPG_KEY}"); then
-    gpg --export >~/.gnupg/pubring.gpg
+  gpg --export --export-options export-minimal "${GPG_KEY}" >"${KEYRING}"
+  if [[ ! -s "${KEYRING}" ]]; then
+    echo "Could not export the public key '${GPG_KEY}' for helm" >&2 && exit 1
   fi
 fi
 
@@ -114,7 +119,7 @@ echo "Download all artifacts and verify signatures"
         fi
         # If a helm chart has a provenance file, and a GPG Key was provided, then verify the provenance file
         if [[ -f "${artifact}.prov" && -n "${GPG_KEY:-}" ]]; then
-          helm verify "${artifact}"
+          helm verify --keyring "${KEYRING}" "${artifact}"
         fi
       done
     )

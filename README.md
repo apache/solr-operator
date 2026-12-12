@@ -73,7 +73,7 @@ Please visit the following pages for documentation on using and developing the S
 
 ### Examples
 
-Example uses of each CRD have been [provided](https://apache.github.io/solr-operator/example).
+Example uses of each CRD have been [provided](https://github.com/apache/solr-operator/tree/main/example).
 
 ## Version Compatibility & Upgrade Notes
 

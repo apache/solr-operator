@@ -101,7 +101,7 @@ fi
 
 # Add GOBIN to PATH
 if [[ -z "${GOBIN:-}" ]]; then
-  export GOBIN="$(cd "${GOPATH:-~/go}/bin" && pwd)"
+  export GOBIN="$(cd "${GOPATH:-${HOME}/go}/bin" && pwd)"
 fi
 export PATH="${PATH}:${GOBIN}"
 
