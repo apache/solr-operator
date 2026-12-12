@@ -45,6 +45,7 @@ const (
 	DefaultSolrGroup = 8983
 
 	SolrStorageFinalizer             = "storage.finalizers.solr.apache.org"
+	SolrStatefulSetRecreateFinalizer = "solr.apache.org/recreate-statefulset"
 	SolrZKConnectionStringAnnotation = "solr.apache.org/zkConnectionString"
 	SolrPVCTechnologyLabel           = "solr.apache.org/technology"
 	SolrCloudPVCTechnology           = "solr-cloud"
@@ -751,6 +752,28 @@ func MaintainPreservedStatefulSetFields(expected, found *appsv1.StatefulSet) {
 	// Scaling (i.e. changing) the number of replicas in the SolrCloud statefulSet is handled during the clusterOps
 	// section of the SolrCloud reconcile loop
 	expected.Spec.Replicas = found.Spec.Replicas
+}
+
+// SavedStatefulSetConfigMapKey is the key, in the ConfigMap that saves a StatefulSet while it is recreated, of the StatefulSet.
+const SavedStatefulSetConfigMapKey = "statefulset.json"
+
+// SavedStatefulSetConfigMapName returns the name of the ConfigMap that saves a StatefulSet while it is recreated.
+func SavedStatefulSetConfigMapName(statefulSetName string) string {
+	return statefulSetName + "-recreate"
+}
+
+// ExpandedDataPvcSize returns the size that the data PVCs have been expanded to,
+// if it is larger than the size in the StatefulSet's volumeClaimTemplates.
+func ExpandedDataPvcSize(statefulSet *appsv1.StatefulSet) (size resource.Quantity, isExpanded bool) {
+	if len(statefulSet.Spec.VolumeClaimTemplates) == 0 {
+		return
+	}
+	size, err := resource.ParseQuantity(statefulSet.Annotations[StorageMinimumSizeAnnotation])
+	if err != nil {
+		return
+	}
+	isExpanded = size.Cmp(*statefulSet.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage()) > 0
+	return
 }
 
 func generateSolrSetupInitContainers(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCloudStatus, security *SecurityConfig) (containers []corev1.Container) {

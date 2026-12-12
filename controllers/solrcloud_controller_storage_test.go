@@ -19,6 +19,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	solrv1beta1 "github.com/apache/solr-operator/api/v1beta1"
 	"github.com/apache/solr-operator/controllers/util"
 	. "github.com/onsi/ginkgo/v2"
@@ -28,6 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 var _ = FDescribe("SolrCloud controller - Storage", func() {
@@ -167,6 +170,151 @@ var _ = FDescribe("SolrCloud controller - Storage", func() {
 			Eventually(func() error {
 				return k8sClient.Get(ctx, resourceKey(solrCloud, solrCloud.Name), &solrv1beta1.SolrCloud{})
 			}).Should(MatchError("solrclouds.solr.apache.org \""+solrCloud.Name+"\" not found"), "Cloud has not been deleted, thus the finalizers have not been removed from the object.")
+		})
+	})
+
+	FContext("Persistent Data - Scale up after PVC expansion", func() {
+		BeforeEach(func() {
+			solrCloud.Spec.StorageOptions = solrv1beta1.SolrDataStorageOptions{
+				PersistentStorage: &solrv1beta1.SolrPersistentDataStorageOptions{
+					PersistentVolumeClaimTemplate: solrv1beta1.PersistentVolumeClaimTemplate{
+						Spec: corev1.PersistentVolumeClaimSpec{
+							Resources: corev1.VolumeResourceRequirements{
+								Requests: corev1.ResourceList{
+									corev1.ResourceStorage: resource.MustParse("1Gi"),
+								},
+							},
+						},
+					},
+				},
+			}
+		})
+		var (
+			statefulSetKey      types.NamespacedName
+			savedStatefulSetKey types.NamespacedName
+			originalStatefulSet *appsv1.StatefulSet
+			deletedStatefulSet  *appsv1.StatefulSet
+		)
+		JustBeforeEach(func(ctx context.Context) {
+			statefulSetKey = resourceKey(solrCloud, solrCloud.StatefulSetName())
+			savedStatefulSetKey = resourceKey(solrCloud, util.SavedStatefulSetConfigMapName(solrCloud.StatefulSetName()))
+			originalStatefulSet = &appsv1.StatefulSet{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, originalStatefulSet)).To(Succeed())
+				g.Expect(originalStatefulSet.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String()).To(Equal("1Gi"))
+			}).Should(Succeed())
+
+			By("expanding the data PVCs")
+			Eventually(func(g Gomega) {
+				found := &solrv1beta1.SolrCloud{}
+				g.Expect(k8sClient.Get(ctx, resourceKey(solrCloud, solrCloud.Name), found)).To(Succeed())
+				found.Spec.StorageOptions.PersistentStorage.PersistentVolumeClaimTemplate.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("2Gi")
+				g.Expect(k8sClient.Update(ctx, found)).To(Succeed())
+			}).Should(Succeed())
+
+			By("waiting for the StatefulSet to be deleted with its pods orphaned")
+			// There is no garbage collector in the test environment, so the StatefulSet stays in this state
+			deletedStatefulSet = &appsv1.StatefulSet{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, deletedStatefulSet)).To(Succeed())
+				g.Expect(deletedStatefulSet.UID).To(Equal(originalStatefulSet.UID))
+				g.Expect(deletedStatefulSet.DeletionTimestamp).ToNot(BeNil(), "StatefulSet is not being deleted after the PVC expansion")
+				g.Expect(deletedStatefulSet.Finalizers).To(ConsistOf(metav1.FinalizerOrphanDependents, util.SolrStatefulSetRecreateFinalizer))
+			}).Should(Succeed())
+		})
+		expectNoSavedStatefulSet := func(ctx context.Context) {
+			Eventually(func() error {
+				return k8sClient.Get(ctx, savedStatefulSetKey, &corev1.ConfigMap{})
+			}).Should(Satisfy(errors.IsNotFound), "The ConfigMap that saves the StatefulSet has not been deleted")
+		}
+		FIt("recreates the StatefulSet with the expanded size in its volumeClaimTemplates", func(ctx context.Context) {
+			By("orphaning the pods, and queueing a cluster operation")
+			deletedStatefulSet.Annotations[util.ClusterOpsRetryQueueAnnotation] = `[{"operation":"BalanceReplicas","lastStartTime":"2024-01-01T00:00:00Z","metadata":"test"}]`
+			controllerutil.RemoveFinalizer(deletedStatefulSet, metav1.FinalizerOrphanDependents)
+			Expect(k8sClient.Update(ctx, deletedStatefulSet)).To(Succeed())
+
+			By("checking the new StatefulSet")
+			Eventually(func(g Gomega) {
+				found := &appsv1.StatefulSet{}
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, found)).To(Succeed())
+				g.Expect(found.UID).ToNot(Equal(originalStatefulSet.UID), "StatefulSet has not been recreated")
+				g.Expect(found.DeletionTimestamp).To(BeNil())
+				g.Expect(found.Finalizers).To(BeEmpty())
+				g.Expect(found.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String()).To(Equal("2Gi"), "New pods would not get the expanded PVC size")
+				g.Expect(found.Annotations).To(HaveKeyWithValue(util.StorageMinimumSizeAnnotation, "2Gi"))
+				g.Expect(found.Spec.Template.Annotations).To(HaveKeyWithValue(util.StorageMinimumSizeAnnotation, "2Gi"))
+				g.Expect(found.Spec.Replicas).To(Equal(originalStatefulSet.Spec.Replicas))
+				g.Expect(found.OwnerReferences).To(HaveLen(1))
+				g.Expect(found.OwnerReferences[0].Name).To(Equal(solrCloud.Name), "New StatefulSet is not owned by the SolrCloud")
+				clusterOp, err := GetCurrentClusterOp(found)
+				g.Expect(err).ToNot(HaveOccurred())
+				clusterOpQueue, err := GetClusterOpRetryQueue(found)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(clusterOp != nil || len(clusterOpQueue) > 0).To(BeTrue(), "The queued cluster operation was lost in the recreation")
+			}).Should(Succeed())
+			expectNoSavedStatefulSet(ctx)
+		})
+		FIt("creates the saved StatefulSet when the recreation was interrupted after the StatefulSet was released", func(ctx context.Context) {
+			By("saving a StatefulSet and releasing the deleted one, like an operator that is then interrupted")
+			savedStatefulSet := &appsv1.StatefulSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            deletedStatefulSet.Name,
+					Namespace:       deletedStatefulSet.Namespace,
+					Labels:          deletedStatefulSet.Labels,
+					Annotations:     util.MergeLabelsOrAnnotations(deletedStatefulSet.Annotations, map[string]string{"test": "saved"}),
+					OwnerReferences: deletedStatefulSet.OwnerReferences,
+				},
+				Spec: *deletedStatefulSet.Spec.DeepCopy(),
+			}
+			savedStatefulSet.Spec.Replicas = new(int32(2))
+			savedJson, err := json.Marshal(savedStatefulSet)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: savedStatefulSetKey.Name, Namespace: savedStatefulSetKey.Namespace},
+				Data:       map[string]string{util.SavedStatefulSetConfigMapKey: string(savedJson)},
+			})).To(Succeed())
+			deletedStatefulSet.Finalizers = nil
+			Expect(k8sClient.Update(ctx, deletedStatefulSet)).To(Succeed())
+
+			By("checking that the saved StatefulSet is created, instead of one generated from the SolrCloud")
+			Eventually(func(g Gomega) {
+				found := &appsv1.StatefulSet{}
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, found)).To(Succeed())
+				g.Expect(found.UID).ToNot(Equal(originalStatefulSet.UID), "StatefulSet has not been recreated")
+				g.Expect(found.Annotations).To(HaveKeyWithValue("test", "saved"))
+				g.Expect(found.Spec.Replicas).To(HaveValue(BeEquivalentTo(2)), "The replicas of the StatefulSet were not kept")
+			}).Should(Succeed())
+			expectNoSavedStatefulSet(ctx)
+		})
+		FIt("deletes the orphaned pods when the SolrCloud is deleted during the recreation", func(ctx context.Context) {
+			By("creating an orphaned pod and a pod that is still owned")
+			newPod := func(name string) *corev1.Pod {
+				return &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: solrCloud.Namespace, Labels: deletedStatefulSet.Spec.Template.Labels},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "solr", Image: "solr"}}},
+				}
+			}
+			orphanedPod := newPod(solrCloud.GetSolrPodName(0))
+			Expect(k8sClient.Create(ctx, orphanedPod)).To(Succeed())
+			ownedPod := newPod(solrCloud.GetSolrPodName(1))
+			Expect(controllerutil.SetControllerReference(deletedStatefulSet, ownedPod, k8sClient.Scheme())).To(Succeed())
+			Expect(k8sClient.Create(ctx, ownedPod)).To(Succeed())
+
+			By("deleting the SolrCloud and orphaning the pods")
+			Expect(k8sClient.Delete(ctx, solrCloud)).To(Succeed())
+			controllerutil.RemoveFinalizer(deletedStatefulSet, metav1.FinalizerOrphanDependents)
+			Expect(k8sClient.Update(ctx, deletedStatefulSet)).To(Succeed())
+
+			By("checking that the StatefulSet is released and not replaced, and only the orphaned pod is deleted")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, &appsv1.StatefulSet{})).To(Satisfy(errors.IsNotFound), "The StatefulSet has not been released")
+				g.Expect(k8sClient.Get(ctx, resourceKey(solrCloud, orphanedPod.Name), &corev1.Pod{})).To(Satisfy(errors.IsNotFound), "The orphaned pod has not been deleted")
+			}).Should(Succeed())
+			Consistently(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, &appsv1.StatefulSet{})).To(Satisfy(errors.IsNotFound), "The StatefulSet has been replaced")
+				g.Expect(k8sClient.Get(ctx, resourceKey(solrCloud, ownedPod.Name), &corev1.Pod{})).To(Succeed(), "A pod that is still owned has been deleted")
+			}).Should(Succeed())
+			expectNoSavedStatefulSet(ctx)
 		})
 	})
 
