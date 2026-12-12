@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"github.com/go-logr/logr"
 	zkApi "github.com/pravega/zookeeper-operator/api/v1beta1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"math/rand"
 	"regexp"
 	"strconv"
@@ -156,6 +157,32 @@ type SolrCloudSpec struct {
 	//
 	//+optional
 	AdditionalLibs []string `json:"additionalLibs,omitempty"`
+
+	// ReplicaPlacementFactory sets the cluster-wide replica placement plugin that Solr uses to decide
+	// which nodes new replicas are placed on.
+	//
+	// The operator applies this through Solr's /api/cluster/plugin API once the cloud has a ready pod,
+	// and re-applies it whenever this section changes. Removing the section removes the plugin from the
+	// cluster, which returns Solr to its default placement behaviour.
+	//
+	// Requires Solr 9 or later.
+	//
+	//+optional
+	ReplicaPlacementFactory *SolrReplicaPlacementFactory `json:"replicaPlacementFactory,omitempty"`
+}
+
+type SolrReplicaPlacementFactory struct {
+	// Class is the fully qualified name of a class implementing Solr's PlacementPluginFactory,
+	// e.g. "org.apache.solr.cluster.placement.plugins.AffinityPlacementFactory".
+	Class string `json:"class"`
+
+	// Config is the plugin's configuration, passed to Solr unchanged. The accepted options are
+	// specific to the plugin named in "class"; see the Solr Reference Guide's replica placement
+	// plugins page.
+	//
+	//+optional
+	//+kubebuilder:pruning:PreserveUnknownFields
+	Config *apiextensionsv1.JSON `json:"config,omitempty"`
 }
 
 func (spec *SolrCloudSpec) withDefaults(logger logr.Logger) (changed bool) {
@@ -1155,6 +1182,12 @@ type SolrCloudStatus struct {
 	// ZookeeperConnectionInfo is the information on how to connect to the used Zookeeper
 	ZookeeperConnectionInfo ZookeeperConnectionInfo `json:"zookeeperConnectionInfo"`
 
+	// AppliedSettings holds a hash of each cluster-wide Solr setting that the operator has applied
+	// through Solr's APIs, keyed by the spec section it comes from. It is used to detect when a
+	// setting needs to be re-applied. Settings that the operator does not manage are absent.
+	// +optional
+	AppliedSettings map[string]string `json:"appliedSettings,omitempty"`
+
 	// BackupRestoreReady announces whether the solrCloud has the backupRestorePVC mounted to all pods
 	// and therefore is ready for backups and restores.
 	// +optional
@@ -1323,6 +1356,28 @@ func (scs SolrCloudStatus) DissectZkInfo() (zkConnectionString string, zkServer 
 	zkChRoot = "/" + zkParts[1]
 
 	return zkConnectionString, zkServer, zkChRoot
+}
+
+// ReplicaPlacementFactorySetting is the Status.AppliedSettings key for the replicaPlacementFactory section.
+const ReplicaPlacementFactorySetting = "replicaPlacementFactory"
+
+// SetAppliedSetting records the hash of a cluster-wide Solr setting that the operator has applied.
+// An empty hash removes the entry, for a setting that the operator no longer manages.
+// The map is replaced rather than modified, so a status that shares it with another copy is unaffected.
+func (scs *SolrCloudStatus) SetAppliedSetting(setting string, hash string) {
+	applied := make(map[string]string, len(scs.AppliedSettings)+1)
+	for name, appliedHash := range scs.AppliedSettings {
+		applied[name] = appliedHash
+	}
+	if hash == "" {
+		delete(applied, setting)
+	} else {
+		applied[setting] = hash
+	}
+	if len(applied) == 0 {
+		applied = nil
+	}
+	scs.AppliedSettings = applied
 }
 
 func (zkInfo ZookeeperConnectionInfo) ZkConnectionString() string {
