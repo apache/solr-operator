@@ -303,6 +303,12 @@ check-mod: ## Ensure the go mod files are up-to-date
 .PHONY: check-helm
 check-helm: ## Ensure the helm charts lint successfully and can be read by ArtifactHub
 	helm lint helm/*
+	@# A line ending in whitespace, e.g. in the artifacthub.io/changes changelog, cannot be written as a YAML
+	@# block scalar, so the Helm repository index would hold that annotation as a long quoted string instead.
+	@if grep -n -E '[[:space:]]+$$' helm/*/Chart.yaml; then \
+		echo "The lines above, in the charts' Chart.yaml files, end in whitespace. Please remove it." >&2; \
+		exit 1; \
+	fi
 	# Check that the ArtifactHub Metadata is correct
 	docker run --rm --name artifact-hub-check -v "${PWD}/helm:/etc/helm" artifacthub/ah ah lint -k helm -p /etc/helm
 
@@ -322,7 +328,11 @@ unit-tests: manifests generate setup-envtest ## Run the unit tests
 	# Kubebuilder-tools doesn't have a darwin+arm (i.e. Apple Silicon) distribution but the amd one works fine for our purposes
 	if [[ "${GOOS}" == "darwin" && "${ARCH}" == "arm64" ]]; then export GOARCH=amd64; fi;
 
-	KUBEBUILDER_ASSETS="$(call kubebuilder-assets)" GINKGO_EDITOR_INTEGRATION=true go test ./api/... ./controllers/... -coverprofile cover.out
+	# Save the full test output, plus junit.xml and report.json for the controllers suite, to tests/unit/output
+	# (gitignored and recreated on every run)
+	rm -rf tests/unit/output && mkdir -p tests/unit/output
+	KUBEBUILDER_ASSETS="$(call kubebuilder-assets)" GINKGO_EDITOR_INTEGRATION=true UNIT_TEST_OUTPUT_DIR="$(CURDIR)/tests/unit/output" \
+		go test ./api/... ./controllers/... -coverprofile cover.out 2>&1 | tee tests/unit/output/unit-tests.log
 
 .PHONY: int-tests integration-tests e2e-tests
 int-tests: e2e-tests

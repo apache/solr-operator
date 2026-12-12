@@ -146,6 +146,10 @@ You can run these tests locally via the following make command:
 make test
 ----
 
+The full test output is saved to `tests/unit/output/unit-tests.log`.
+Ginkgo also writes `junit.xml` and `report.json` for the controller tests to that directory, containing the failure messages of the whole run.
+Since the directory is recreated at the start of every run, copy these files elsewhere if you need to keep them.
+
 == Before you create a PR
 
 The github actions will auto-check that linting is successful on your PR.

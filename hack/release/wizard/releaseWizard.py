@@ -102,6 +102,8 @@ def expand_jinja(text, vars=None):
         'dist_url_base': 'https://dist.apache.org/repos/dist/dev/solr/solr-operator',
         'dist_file_path': state.get_dist_folder(),
         'rc_folder': state.get_rc_folder(),
+        'rc_branch': state.get_rc_branch(),
+        'release_commit_title': state.get_release_commit_title(),
         'base_branch': state.get_base_branch_name(),
         'release_branch': state.release_branch,
         'stable_branch': state.get_stable_branch_name(),
@@ -267,6 +269,56 @@ def maybe_remove_rc_from_svn():
                  enable_execute=True, confirm_each_command=False).run()
 
 
+def maybe_remove_rc_branch():
+    rc_branches = state.get_remote_rc_branches()
+    if not rc_branches or state.rc_number not in rc_branches:
+        return
+    rc_branch = state.get_rc_branch()
+    print("Looks like you pushed the RC branch %s, which is not needed anymore." % rc_branch)
+    print("Deleting it makes GitHub Actions delete the RC Docker image %s too.\n" % get_rc_docker_image(state.rc_number))
+    if ask_yes_no("Delete the RC branch %s?" % rc_branch):
+        delete_remote_rc_branch(state.rc_number)
+
+
+class RcCommitState(dict):
+    """
+    The state of build_rc, as templates see it. If the release commit is not known, e.g. because the release is continued
+    on a different machine than the one that built the RC, it is looked up from the RC branch the first time it is used.
+    """
+    def __missing__(self, key):
+        # build_rc's persist_vars are the variables derived from the release commit
+        build_rc = state.get_todo_by_id('build_rc')
+        if key in build_rc.persist_vars and state.ensure_rc_commit():
+            return build_rc.state[key]
+        raise KeyError(key)
+
+
+def get_rc_docker_image(rc_number):
+    return "apache/solr-operator:%s-rc%d" % (state.release_version, rc_number)
+
+
+def delete_remote_rc_branch(rc_number):
+    """
+    Delete the RC branch of the given RC of this release from origin. Only ever deletes an RC branch: it takes an RC
+    number rather than a branch name, and builds the rc/ branch name itself.
+    """
+    if not isinstance(rc_number, int) or isinstance(rc_number, bool) or rc_number < 1:
+        raise ValueError("Not an RC number: %r" % (rc_number,))
+    branch = "rc/%s-rc%d" % (state.release_version, rc_number)
+    if not re.match(r'^rc/v\d+\.\d+\.\d+-rc\d+$', branch):
+        raise ValueError("Refusing to delete %s, which is not an RC branch" % branch)
+    cmd = ['push', 'origin', '--delete', 'refs/heads/%s' % branch]
+    print("Running: git %s" % " ".join(cmd))
+    if dry_run:
+        print("Dry run, not deleting")
+        return True
+    result = subprocess.run(['git'] + cmd, cwd=state.get_git_checkout_folder())
+    if result.returncode != 0:
+        print("Deleting %s failed" % branch)
+        return False
+    return True
+
+
 def maybe_undo_last_commit():
     todo = state.get_todo_by_id('build_rc')
     if todo and todo.is_done():
@@ -317,6 +369,7 @@ class ReleaseState:
         self.start_date = unix_time_millis(datetime.now(timezone.utc))
         self.script_branch = run("git rev-parse --abbrev-ref HEAD").strip()
         self.released_versions = None
+        self.rc_commit_lookup_failed = None
         try:
             self.script_branch_type = scriptutil.find_branch_type()
         except:
@@ -463,6 +516,7 @@ class ReleaseState:
     def clear_rc(self):
         if ask_yes_no("Are you sure? This will clear and restart RC%s" % self.rc_number):
             maybe_remove_rc_from_svn()
+            maybe_remove_rc_branch()
             dict = {}
             for g in list(filter(lambda x: x.in_rc_loop(), self.todo_groups)):
                 for t in g.get_todos():
@@ -478,6 +532,7 @@ class ReleaseState:
     def new_rc(self):
         if ask_yes_no("Are you sure? This will abort current RC"):
             maybe_remove_rc_from_svn()
+            maybe_remove_rc_branch()
             maybe_undo_last_commit()
             dict = {}
             for g in list(filter(lambda x: x.in_rc_loop(), self.todo_groups)):
@@ -592,6 +647,138 @@ class ReleaseState:
             os.makedirs(folder)
         return folder
 
+    def get_rc_branch(self):
+        # The release commit of each release candidate is pushed to its own branch, which triggers the RC Docker image build
+        return "rc/%s-rc%d" % (self.release_version, self.rc_number)
+
+    def get_release_commit_title(self):
+        # The title of the release commit that build_rc makes, which is checked when looking up a release commit
+        return "Solr Operator %s Release" % self.release_version
+
+    def has_release_commit_title(self, git_rev):
+        return git_output(['log', '-1', '--format=%s', git_rev], self.get_git_checkout_folder()) == self.get_release_commit_title()
+
+    def get_remote_rc_branches(self):
+        """The RC branches of this release on origin, as a dict of RC number to commit, or None if they could not be listed."""
+        remote_heads = git_output(['ls-remote', '--heads', 'origin', 'refs/heads/rc/%s-rc*' % self.release_version], self.get_git_checkout_folder())
+        if remote_heads is None:
+            print("WARNING: Could not list the RC branches on origin\n")
+            return None
+        rc_branches = {}
+        for line in remote_heads.splitlines():
+            match = re.search(r'^(\w+)\s+refs/heads/rc/%s-rc(\d+)$' % re.escape(self.release_version), line)
+            if match:
+                rc_branches[int(match.group(2))] = match.group(1)
+        return rc_branches
+
+    def set_rc_commit(self, build_rc, git_rev):
+        # Record what build_rc persists when it has made the release commit, as defined by its vars in releaseWizard.yaml,
+        # but for the given release commit rather than the checked out one
+        rc_vars = build_rc.get_vars(overrides={'current_git_rev': git_rev})
+        for k in build_rc.persist_vars:
+            build_rc.state[k] = rc_vars[k]
+
+    def clear_rc_commit(self, build_rc):
+        for k in build_rc.persist_vars:
+            build_rc.state.pop(k, None)
+
+    def is_local_rc_commit(self, git_rev):
+        """
+        Whether git_rev is a release commit built on top of the release branch, as it is when build_rc has just made it.
+        Only local refs are used, since this is checked right after build_rc ran.
+        """
+        folder = self.get_git_checkout_folder()
+        parent = git_output(['rev-parse', '--verify', '--quiet', '%s^' % git_rev], folder)
+        release_head = git_output(['rev-parse', '--verify', '--quiet', 'origin/%s' % self.release_branch], folder)
+        return parent is not None and parent == release_head and self.has_release_commit_title(git_rev)
+
+    def ensure_rc_commit(self):
+        """
+        Make sure the release commit of the current RC is known, as build_rc.git_rev.
+        When the release is continued on a different machine than the one that ran build_rc, the release commit is
+        looked up from the RC branch instead, which must be exactly one commit on top of the release branch.
+        """
+        build_rc = self.get_todo_by_id('build_rc')
+        if build_rc.state.get('git_rev'):
+            return True
+        # Until build_rc is completed there is no release commit to look up. Undoing build_rc clears the release commit,
+        # so it is recorded again, or looked up again, once build_rc is completed again.
+        if not build_rc.is_done():
+            return False
+        # Templates are rendered often, e.g. for every menu, so a failed lookup is only retried when a step is opened
+        if getattr(self, 'rc_commit_lookup_failed', None) == self.rc_number:
+            return False
+        git_rev = self.lookup_rc_commit()
+        if not git_rev:
+            self.rc_commit_lookup_failed = self.rc_number
+            return False
+        self.set_rc_commit(build_rc, git_rev)
+        self.save()
+        print("Using release commit %s from the RC branch %s\n" % (git_rev, self.get_rc_branch()))
+        return True
+
+    def lookup_rc_commit(self):
+        folder = self.get_git_checkout_folder()
+        rc_branch = self.get_rc_branch()
+        print("The release commit for RC%d is not known on this machine, looking it up from the RC branch %s\n" % (self.rc_number, rc_branch))
+        if not os.path.exists(folder):
+            print("WARNING: The git checkout %s does not exist. Do the clean git clone step first.\n" % folder)
+            return None
+
+        # Another machine may have re-spun the release further than this one knows about
+        rc_branches = self.get_remote_rc_branches()
+        if rc_branches is None:
+            return None
+        rc_numbers = list(rc_branches.keys())
+        if self.rc_number not in rc_numbers:
+            print("WARNING: The RC branch %s does not exist on origin\n" % rc_branch)
+            return None
+        if max(rc_numbers) > self.rc_number:
+            print("WARNING: This machine is at RC%d, but the RC branch for RC%d exists on origin. Use \"%s\" in the main menu\n"
+                  "         until this machine is at the RC you are releasing, then try again.\n"
+                  % (self.rc_number, max(rc_numbers), get_start_new_rc_menu_title()))
+            return None
+
+        fetched = git_output(['fetch', '--quiet', 'origin',
+                              '+refs/heads/%s:refs/remotes/origin/%s' % (rc_branch, rc_branch),
+                              '+refs/heads/%s:refs/remotes/origin/%s' % (self.release_branch, self.release_branch)], folder)
+        if fetched is None:
+            print("WARNING: Could not fetch %s and %s from origin\n" % (rc_branch, self.release_branch))
+            return None
+        git_rev = git_output(['rev-parse', 'refs/remotes/origin/%s' % rc_branch], folder)
+        release_head = git_output(['rev-parse', 'refs/remotes/origin/%s' % self.release_branch], folder)
+        parents = git_output(['rev-list', '--parents', '-n', '1', git_rev], folder).split()[1:]
+
+        if len(parents) != 1:
+            print("WARNING: The RC branch %s must be a single release commit, but %s has %d parents\n" % (rc_branch, git_rev, len(parents)))
+            return None
+        if parents[0] == release_head:
+            print("The RC branch %s is one commit on top of %s\n" % (rc_branch, self.release_branch))
+        elif git_output(['merge-base', '--is-ancestor', git_rev, release_head], folder) is not None \
+                and git_output(['merge-base', '--is-ancestor', parents[0], release_head], folder) is not None:
+            # The vote has passed, and the release branch was already fast-forwarded to the release commit
+            print("The release commit on the RC branch %s has already been added to %s\n" % (rc_branch, self.release_branch))
+        else:
+            print("WARNING: The RC branch %s is not one commit on top of %s (%s).\n"
+                  "         Either commits were pushed to %s after the RC was built, or the RC branch is wrong.\n"
+                  % (rc_branch, self.release_branch, release_head, self.release_branch))
+            return None
+
+        # Make sure it really is a release commit for this version
+        title = git_output(['log', '-1', '--format=%s', git_rev], folder)
+        if title != self.get_release_commit_title():
+            print("WARNING: The commit %s on %s is not a release commit, its title is '%s' rather than '%s'\n"
+                  % (git_rev, rc_branch, title, self.get_release_commit_title()))
+            return None
+        version_go = git_output(['show', '%s:version/version.go' % git_rev], folder) or ""
+        version = re.search(r'^\s*Version\s+= "(.*)"', version_go, re.MULTILINE)
+        suffix = re.search(r'^\s*VersionSuffix\s+= "(.*)"', version_go, re.MULTILINE)
+        if not version or version.group(1) != self.release_version or not suffix or suffix.group(1) != "":
+            print("WARNING: The commit %s on %s is not a release commit for %s, its version/version.go has version '%s' and suffix '%s'\n"
+                  % (git_rev, rc_branch, self.release_version, version.group(1) if version else None, suffix.group(1) if suffix else None))
+            return None
+        return git_rev
+
     def get_rc_folder(self):
         folder = os.path.join(self.get_release_folder(), "RC%d" % self.rc_number)
         if not os.path.exists(folder):
@@ -660,6 +847,8 @@ class ReleaseState:
             for todo_id in self.todos:
                 t = self.todos[todo_id]
                 states[todo_id] = copy.deepcopy(t.state)
+            if 'build_rc' in states:
+                states['build_rc'] = RcCommitState(states['build_rc'])
         return states
 
     def init_todos(self, groups):
@@ -781,8 +970,9 @@ class Todo(SecretYamlObject):
         fields = loader.construct_mapping(node, deep = True)
         return Todo(**fields)
 
-    def get_vars(self):
-        myvars = {}
+    def get_vars(self, overrides=None):
+        # overrides replace global template variables, e.g. current_git_rev, when evaluating the vars
+        myvars = dict(overrides or {})
         if self.vars:
             for k in self.vars:
                 val = self.vars[k]
@@ -801,6 +991,14 @@ class Todo(SecretYamlObject):
         else:
             self.state.clear()
         self.state['done'] = is_done
+        # build_rc records the checked out commit as the release commit. If it was marked as completed without having
+        # made the release commit, e.g. when continuing the release on a different machine, that is not the release commit,
+        # so it is looked up from the RC branch instead.
+        if is_done and self.id == 'build_rc' and not state.is_local_rc_commit(self.state.get('git_rev', '')):
+            state.clear_rc_commit(self)
+            print("The checked out commit is not a release commit on top of %s, so it is not recorded as the release commit.\n" % state.release_branch)
+            state.rc_commit_lookup_failed = None
+            state.ensure_rc_commit()
 
     def applies(self, type):
         if self.types:
@@ -827,6 +1025,8 @@ class Todo(SecretYamlObject):
                     if not g.is_done():
                         print("This step depends on '%s'. Please complete that first\n" % g.title)
                         return
+            # Opening a step tries again to look up a release commit that could not be found before
+            state.rc_commit_lookup_failed = None
             desc = self.get_description()
             if desc:
                 print("%s" % desc)
@@ -1931,6 +2131,79 @@ def prepare_announce(todo):
     else:
         print("Draft already exist, not re-generating")
     return True
+
+def git_output(args, cwd):
+    """Run a git command quietly, returning its stripped stdout, or None if it failed."""
+    if not os.path.isdir(cwd):
+        return None
+    result = subprocess.run(['git'] + args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip()
+
+
+def push_rc_branch(todo):
+    folder = state.get_git_checkout_folder()
+    rc_branch = state.get_rc_branch()
+    git_rev = state.get_todo_state_by_id('build_rc').get('git_rev') if state.ensure_rc_commit() else None
+    if not git_rev:
+        print("The release commit for RC%d is not known, so there is nothing to push" % state.rc_number)
+        return False
+
+    remote_heads = git_output(['ls-remote', '--heads', 'origin', 'refs/heads/%s' % rc_branch], folder)
+    if remote_heads is None:
+        print("Could not check whether %s exists on origin" % rc_branch)
+        return False
+    remote_rev = remote_heads.split()[0] if remote_heads else None
+
+    cmd = ['push', 'origin', '%s:refs/heads/%s' % (git_rev, rc_branch)]
+    if remote_rev == git_rev:
+        print("%s is already at the release commit %s, there is nothing to push." % (rc_branch, git_rev))
+        print("To rebuild the RC Docker image from it, re-run the GitHub Actions workflow run for %s.\n" % rc_branch)
+        return True
+    elif remote_rev:
+        print("%s already exists on origin, at %s rather than the release commit %s." % (rc_branch, remote_rev, git_rev))
+        if state.get_todo_by_id('initiate_vote').is_done():
+            print("The vote for RC%d has already started, so its RC branch must not change. Start a new RC instead." % state.rc_number)
+            return False
+        if not ask_yes_no("Overwrite %s with %s? This also overwrites the RC Docker image" % (rc_branch, git_rev)):
+            return False
+        # Only overwrite what we just looked at, in case someone else pushed in the meantime
+        cmd = ['push', '--force-with-lease=refs/heads/%s:%s' % (rc_branch, remote_rev)] + cmd[1:]
+
+    print("Running: git %s" % " ".join(cmd))
+    if dry_run:
+        print("Dry run, not pushing")
+        return True
+    result = subprocess.run(['git'] + cmd, cwd=folder)
+    if result.returncode != 0:
+        print("Pushing %s failed" % rc_branch)
+        return False
+    print()
+    return True
+
+
+def delete_rc_branches(todo):
+    rc_branches = state.get_remote_rc_branches()
+    if rc_branches is None:
+        return False
+    if not rc_branches:
+        print("There are no RC branches left for %s on origin, there is nothing to delete.\n" % state.release_version)
+        return True
+    print("These RC branches of %s are on origin:\n" % state.release_version)
+    for n in sorted(rc_branches):
+        print("  rc/%s-rc%d  (%s), RC Docker image %s" % (state.release_version, n, rc_branches[n], get_rc_docker_image(n)))
+    print()
+    if not ask_yes_no("Delete these RC branches, and so their RC Docker images?"):
+        return False
+    # One branch per push: GitHub does not create events for pushes that delete more than three refs at once,
+    # and the RC Docker images are deleted by the workflow that each branch deletion event triggers.
+    deleted_all = True
+    for n in sorted(rc_branches):
+        deleted_all = delete_remote_rc_branch(n) and deleted_all
+    print()
+    return deleted_all
+
 
 def check_artifacts_available(todo):
     try:

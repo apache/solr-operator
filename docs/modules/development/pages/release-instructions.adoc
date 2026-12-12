@@ -42,3 +42,24 @@ Run the release wizard from the root of the repo on the branch that you want to 
 
 Make sure to install all necessary programs and follow all steps.
 If there is any confusion, it is best to reach out on slack or the mailing lists before continuing.
+
+=== Docker images
+
+The release manager does not need push access to Docker Hub.
+The Docker images are built and published by the https://github.com/apache/solr-operator/actions/workflows/publish-docker-image.yaml[Publish Docker Image] GitHub Actions workflow, from the commits that the release wizard pushes:
+
+* Each release candidate's release commit is pushed to its own RC branch, `rc/<version>-rc<N>` (e.g. `rc/v0.11.0-rc1`), which publishes the `apache/solr-operator:<version>-rc<N>` image.
+  The release commit is not pushed to the release branch during the vote.
+* Once the vote has passed, the release branch is fast-forwarded to the same release commit, so its commit ID does not change, and the release tag `<version>` is pushed.
+  That publishes the `apache/solr-operator:<version>` image.
+
+The workflow only publishes commits whose `version/version.go` is set to the release version with no suffix, only publishes a release tag if its commit is on the release branch, and never overwrites a release image.
+An RC image is rebuilt and overwritten if its RC branch is overwritten, which the release wizard only allows before the vote on that RC has started.
+
+RC branches and RC images are deleted once they are no longer needed: when a release candidate is aborted, e.g. because its vote failed, and once the release is published.
+The release wizard deletes the RC branches, and deleting an RC branch triggers the https://github.com/apache/solr-operator/actions/workflows/delete-rc-docker-image.yaml[Delete RC Docker Image] workflow, which deletes its RC image from Docker Hub.
+That workflow can also be run manually for an RC image whose branch is already gone. It never deletes release images, nor an RC image whose branch still exists.
+
+The release can be continued on a different machine than the one that built the release candidate.
+If the wizard there does not know the release commit, it looks it up from the RC branch, after checking that the RC branch is a single release commit on top of the release branch, with the release commit's title and version.
+The release wizard guides you through checking the workflow runs and the published images.

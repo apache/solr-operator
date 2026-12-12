@@ -58,6 +58,18 @@ jobs:
       # Test
       - run: make lint
       - run: make test
+
+      # make test writes the full test output, plus junit.xml and report.json, to tests/unit/output.
+      # Keep them when something fails.
+      - name: Upload unit test output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-test-output
+          path: tests/unit/output/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - run: make check-git
 
       # Offline tests for the PR triage script (see dev-docs/pr-triage-llm.md)

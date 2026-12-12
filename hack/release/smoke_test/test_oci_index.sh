@@ -257,7 +257,7 @@ fi
 
 # --- Generate the index, exactly as a release would ----------------------------------------------
 
-./hack/release/upload/update_helm_index.sh -n -c -d "${CHARTS_DIR}" -o "${OCI_BASE}" -i "${SITE_DIR}/index.yaml"
+./hack/release/upload/update_helm_index.sh -c -d "${CHARTS_DIR}" -o "${OCI_BASE}" -i "${SITE_DIR}/index.yaml"
 
 # --- The checks, run once per Helm version -------------------------------------------------------
 
