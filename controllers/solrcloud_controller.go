@@ -166,7 +166,7 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		// Update the found Service and write the result back if there are any changes
 		if needsUpdate && err == nil {
 			commonServiceLogger.Info("Updating Common Service")
-			err = r.Update(ctx, foundCommonService)
+			err = updateResource(ctx, r.Client, foundCommonService, commonServiceLogger)
 		}
 	}
 	if err != nil {
@@ -223,7 +223,7 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			// Update the found HeadlessService and write the result back if there are any changes
 			if needsUpdate && err == nil {
 				headlessServiceLogger.Info("Updating Headless Service")
-				err = r.Update(ctx, foundHeadless)
+				err = updateResource(ctx, r.Client, foundHeadless, headlessServiceLogger)
 			}
 		}
 		if err != nil {
@@ -319,7 +319,7 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			// Update the found ConfigMap and write the result back if there are any changes
 			if needsUpdate && err == nil {
 				configMapLogger.Info("Updating ConfigMap")
-				err = r.Update(ctx, foundConfigMap)
+				err = updateResource(ctx, r.Client, foundConfigMap, configMapLogger)
 			}
 		}
 		if err != nil {
@@ -415,7 +415,7 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			// Update the found StatefulSet and write the result back if there are any changes
 			if needsUpdate && err == nil {
 				statefulSetLogger.Info("Updating StatefulSet")
-				err = r.Update(ctx, foundStatefulSet)
+				err = updateResource(ctx, r.Client, foundStatefulSet, statefulSetLogger)
 			}
 			statefulSet = foundStatefulSet
 		}
@@ -459,7 +459,7 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			// Update the found Ingress and write the result back if there are any changes
 			if needsUpdate && err == nil {
 				ingressLogger.Info("Updating Ingress")
-				err = r.Update(ctx, foundIngress)
+				err = updateResource(ctx, r.Client, foundIngress, ingressLogger)
 			}
 		}
 		if err != nil {
@@ -712,7 +712,7 @@ func (r *SolrCloudReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			// Update the found PodDistruptionBudget and write the result back if there are any changes
 			if needsUpdate && err == nil {
 				pdbLogger.Info("Updating PodDisruptionBudget")
-				err = r.Update(ctx, foundPDB)
+				err = updateResource(ctx, r.Client, foundPDB, pdbLogger)
 			}
 		}
 		if err != nil {
@@ -1033,7 +1033,7 @@ func (r *SolrCloudReconciler) reconcileNodeService(ctx context.Context, logger l
 		if needsUpdate && err == nil {
 			// Update the found Node service because there are differences between our version and the existing version
 			nodeServiceLogger.Info("Updating Node Service")
-			err = r.Update(ctx, foundService)
+			err = updateResource(ctx, r.Client, foundService, nodeServiceLogger)
 		}
 	}
 	if err != nil {
@@ -1072,7 +1072,7 @@ func (r *SolrCloudReconciler) reconcileZk(ctx context.Context, logger logr.Logge
 			// Update the found ZookeeperCluster and write the result back if there are any changes
 			if needsUpdate && err == nil {
 				zkLogger.Info("Updating Zookeeer Cluster")
-				err = r.Update(ctx, foundZkCluster)
+				err = updateResource(ctx, r.Client, foundZkCluster, zkLogger)
 			}
 		}
 		external := &foundZkCluster.Status.ExternalClientEndpoint

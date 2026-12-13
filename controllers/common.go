@@ -22,6 +22,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -40,6 +41,22 @@ func updateRequeueAfter(requeueOrNot *reconcile.Result, newWait time.Duration) {
 	if requeueOrNot.RequeueAfter <= 0 || requeueOrNot.RequeueAfter > newWait {
 		requeueOrNot.RequeueAfter = newWait
 	}
+}
+
+// updateResource sends an Update for a resource that the operator found to differ from what it wants.
+// If the Update does not change anything, the operator's comparison is wrong, most likely because Kubernetes or a mutating
+// admission webhook fills in a value that the operator leaves unset. The operator would then send the same Update on every
+// reconcile, so this is logged. The "Update required because field changed" logs before it name the fields it compared.
+func updateResource(ctx context.Context, c client.Client, obj client.Object, logger logr.Logger) error {
+	resourceVersion := obj.GetResourceVersion()
+	if err := c.Update(ctx, obj); err != nil {
+		return err
+	}
+	if obj.GetResourceVersion() == resourceVersion {
+		logger.Info("The Update did not change anything, so the operator will keep sending it. " +
+			"The fields logged as changed are most likely filled in by Kubernetes or a mutating webhook, and should be compared differently")
+	}
+	return nil
 }
 
 // patchResource writes only the changes made to obj since orig was read, failing if obj was modified in between.
