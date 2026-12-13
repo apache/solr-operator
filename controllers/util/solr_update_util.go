@@ -105,6 +105,10 @@ type NodeReplicaState struct {
 	TotalShardReplicas map[string]int
 	// A map of unique shard name (collection + shard) to the number of non-active replicas for that shard
 	ShardReplicasNotActive map[string]int
+	// A map of unique shard name (collection + shard) to the number of leader-eligible (NRT/TLOG) replicas for that shard
+	TotalShardLeaderEligibleReplicas map[string]int
+	// A map of unique shard name (collection + shard) to the number of non-active leader-eligible (NRT/TLOG) replicas for that shard
+	ShardLeaderEligibleReplicasNotActive map[string]int
 	// Whether all pods are live in the cluster state
 	AllManagedPodsLive bool
 }
@@ -211,8 +215,9 @@ func pickPodsToUpdate(cloud *solr.SolrCloud, outOfDatePods OutOfDatePodSegmentat
 
 	updateOptions := cloud.Spec.UpdateStrategy.ManagedUpdateOptions
 	var maxShardReplicasUnavailableCache map[string]int
+	allShardReplicasMayBeUnavailable := updateOptions.MaxShardReplicasUnavailable != nil && updateOptions.MaxShardReplicasUnavailable.Type == intstr.Int && updateOptions.MaxShardReplicasUnavailable.IntVal <= int32(0)
 	// In case the user wants all shardReplicas to be unavailable at the same time, populate the cache with the total number of replicas per shard.
-	if updateOptions.MaxShardReplicasUnavailable != nil && updateOptions.MaxShardReplicasUnavailable.Type == intstr.Int && updateOptions.MaxShardReplicasUnavailable.IntVal <= int32(0) {
+	if allShardReplicasMayBeUnavailable {
 		maxShardReplicasUnavailableCache = state.TotalShardReplicas
 	} else {
 		maxShardReplicasUnavailableCache = make(map[string]int, len(state.TotalShardReplicas))
@@ -225,6 +230,9 @@ func pickPodsToUpdate(cloud *solr.SolrCloud, outOfDatePods OutOfDatePodSegmentat
 		if isInClusterState && nodeContent.live {
 			for shard, additionalReplicaCount := range nodeContent.activeReplicasPerShard {
 				state.ShardReplicasNotActive[shard] += additionalReplicaCount
+			}
+			for shard, additionalReplicaCount := range nodeContent.activeLeaderEligibleReplicasPerShard {
+				state.ShardLeaderEligibleReplicasNotActive[shard] += additionalReplicaCount
 			}
 		}
 	}
@@ -280,6 +288,18 @@ func pickPodsToUpdate(cloud *solr.SolrCloud, outOfDatePods OutOfDatePodSegmentat
 							isSafeToUpdate = false
 							break
 						}
+
+						// PULL replicas cannot become leader, so keep at least one leader-eligible (NRT/TLOG) replica active.
+						// A pod hosting all of the shard's leader-eligible replicas is exempt, otherwise it could never be updated.
+						activeLeaderEligibleCount := nodeContent.activeLeaderEligibleReplicasPerShard[shard]
+						notActiveLeaderEligibleCount := state.ShardLeaderEligibleReplicasNotActive[shard]
+						totalLeaderEligibleCount := state.TotalShardLeaderEligibleReplicas[shard]
+						if !allShardReplicasMayBeUnavailable && activeLeaderEligibleCount > 0 && nodeContent.leaderEligibleReplicasPerShard[shard] < totalLeaderEligibleCount &&
+							notActiveLeaderEligibleCount+activeLeaderEligibleCount >= totalLeaderEligibleCount {
+							reason = fmt.Sprintf("Shard %s already has %d leader-eligible (NRT/TLOG) replicas not active, taking down %d more would leave none active", shard, notActiveLeaderEligibleCount, activeLeaderEligibleCount)
+							isSafeToUpdate = false
+							break
+						}
 					}
 
 					if reason == "" {
@@ -294,6 +314,9 @@ func pickPodsToUpdate(cloud *solr.SolrCloud, outOfDatePods OutOfDatePodSegmentat
 			if isInClusterState && nodeContent.live {
 				for shard, additionalReplicaCount := range nodeContent.activeReplicasPerShard {
 					state.ShardReplicasNotActive[shard] += additionalReplicaCount
+				}
+				for shard, additionalReplicaCount := range nodeContent.activeLeaderEligibleReplicasPerShard {
+					state.ShardLeaderEligibleReplicasNotActive[shard] += additionalReplicaCount
 				}
 			}
 			logger.Info("Pod selected to be deleted for update.", "pod", pod.Name, "reason", reason)
@@ -403,20 +426,24 @@ func findSolrNodeContents(cluster solr_api.SolrClusterStatus, overseerLeader str
 	state.NodeContents = make(map[string]*SolrNodeContents, 0)
 	state.TotalShardReplicas = make(map[string]int, 0)
 	state.ShardReplicasNotActive = make(map[string]int, 0)
+	state.TotalShardLeaderEligibleReplicas = make(map[string]int, 0)
+	state.ShardLeaderEligibleReplicasNotActive = make(map[string]int, 0)
 	// Update the info for each "live" node.
 	for _, nodeName := range cluster.LiveNodes {
 		contents, hasValue := state.NodeContents[nodeName]
 		delete(managedSolrNodeNames, nodeName)
 		if !hasValue {
 			contents = &SolrNodeContents{
-				nodeName:               nodeName,
-				leaders:                0,
-				replicas:               0,
-				totalReplicasPerShard:  map[string]int{},
-				activeReplicasPerShard: map[string]int{},
-				downReplicasPerShard:   map[string]int{},
-				overseerLeader:         false,
-				live:                   true,
+				nodeName:                             nodeName,
+				leaders:                              0,
+				replicas:                             0,
+				totalReplicasPerShard:                map[string]int{},
+				activeReplicasPerShard:               map[string]int{},
+				leaderEligibleReplicasPerShard:       map[string]int{},
+				activeLeaderEligibleReplicasPerShard: map[string]int{},
+				downReplicasPerShard:                 map[string]int{},
+				overseerLeader:                       false,
+				live:                                 true,
 			}
 		} else {
 			contents.live = true
@@ -432,14 +459,16 @@ func findSolrNodeContents(cluster solr_api.SolrClusterStatus, overseerLeader str
 				contents, hasValue := state.NodeContents[replica.NodeName]
 				if !hasValue {
 					contents = &SolrNodeContents{
-						nodeName:               replica.NodeName,
-						leaders:                0,
-						replicas:               0,
-						totalReplicasPerShard:  map[string]int{},
-						activeReplicasPerShard: map[string]int{},
-						downReplicasPerShard:   map[string]int{},
-						overseerLeader:         false,
-						live:                   false,
+						nodeName:                             replica.NodeName,
+						leaders:                              0,
+						replicas:                             0,
+						totalReplicasPerShard:                map[string]int{},
+						activeReplicasPerShard:               map[string]int{},
+						leaderEligibleReplicasPerShard:       map[string]int{},
+						activeLeaderEligibleReplicasPerShard: map[string]int{},
+						downReplicasPerShard:                 map[string]int{},
+						overseerLeader:                       false,
+						live:                                 false,
 					}
 				}
 				if replica.Leader {
@@ -454,6 +483,16 @@ func findSolrNodeContents(cluster solr_api.SolrClusterStatus, overseerLeader str
 				}
 				if replica.State == solr_api.ReplicaActive {
 					contents.activeReplicasPerShard[uniqueShard] += 1
+				}
+				if replica.Type != solr_api.PULL {
+					state.TotalShardLeaderEligibleReplicas[uniqueShard] += 1
+					contents.leaderEligibleReplicasPerShard[uniqueShard] += 1
+					if !(replica.State == solr_api.ReplicaActive && contents.live) {
+						state.ShardLeaderEligibleReplicasNotActive[uniqueShard] += 1
+					}
+					if replica.State == solr_api.ReplicaActive {
+						contents.activeLeaderEligibleReplicasPerShard[uniqueShard] += 1
+					}
 				}
 				// Keep track of how many of the replicas of this shard are in a down state (down or recovery_failed)
 				if replica.State == solr_api.ReplicaDown || replica.State == solr_api.ReplicaRecoveryFailed {
@@ -471,13 +510,15 @@ func findSolrNodeContents(cluster solr_api.SolrClusterStatus, overseerLeader str
 		contents, hasValue := state.NodeContents[overseerLeader]
 		if !hasValue {
 			contents = &SolrNodeContents{
-				nodeName:               overseerLeader,
-				leaders:                0,
-				totalReplicasPerShard:  map[string]int{},
-				activeReplicasPerShard: map[string]int{},
-				downReplicasPerShard:   map[string]int{},
-				overseerLeader:         true,
-				live:                   false,
+				nodeName:                             overseerLeader,
+				leaders:                              0,
+				totalReplicasPerShard:                map[string]int{},
+				activeReplicasPerShard:               map[string]int{},
+				leaderEligibleReplicasPerShard:       map[string]int{},
+				activeLeaderEligibleReplicasPerShard: map[string]int{},
+				downReplicasPerShard:                 map[string]int{},
+				overseerLeader:                       true,
+				live:                                 false,
 			}
 		} else {
 			contents.overseerLeader = true
@@ -508,6 +549,12 @@ type SolrNodeContents struct {
 
 	// The number of active replicas in this Solr Node, grouped by each unique shard (collection+shard)
 	activeReplicasPerShard map[string]int
+
+	// The number of leader-eligible (NRT/TLOG) replicas in this Solr Node, grouped by each unique shard (collection+shard)
+	leaderEligibleReplicasPerShard map[string]int
+
+	// The number of active leader-eligible (NRT/TLOG) replicas in this Solr Node, grouped by each unique shard (collection+shard)
+	activeLeaderEligibleReplicasPerShard map[string]int
 
 	// The number of down (or recovery_failed) replicas in this Solr Node, grouped by each unique shard (collection+shard)
 	downReplicasPerShard map[string]int
