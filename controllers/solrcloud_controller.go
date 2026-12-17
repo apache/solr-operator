@@ -59,6 +59,10 @@ type SolrCloudReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
+	// APIReader reads straight from the API server, bypassing the manager's cache. It is used for
+	// cluster-scoped objects that the operator only reads occasionally, such as StorageClasses, so that
+	// no cluster-wide informer is started for them. When nil, the cached Client is used instead.
+	APIReader client.Reader
 }
 
 var useZkCRD bool
@@ -79,7 +83,7 @@ func UseZkCRD(useCRD bool) {
 //+kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups="",resources=configmaps/status,verbs=get
 //+kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;update;patch;delete
-//+kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
+//+kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
 //+kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=zookeeper.pravega.io,resources=zookeeperclusters,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=zookeeper.pravega.io,resources=zookeeperclusters/status,verbs=get
@@ -1207,6 +1211,11 @@ func pvcResizeInfeasible(pvc *corev1.PersistentVolumeClaim) bool {
 // (whose StorageClassName is always populated, even when the SolrCloud relies on the cluster
 // default). When the class cannot be determined, this returns allowed=true so the expansion is still
 // attempted (the PVC patch itself will surface a hard rejection).
+//
+// The StorageClass is read with the uncached APIReader. StorageClasses are cluster-scoped, and when
+// the operator watches only some namespaces it may not be allowed to list and watch them. A read
+// through the cache would start a cluster-wide informer that never syncs without that permission,
+// and block the reconcile. A direct read fails fast instead, and only needs the "get" permission.
 func (r *SolrCloudReconciler) storageClassAllowsExpansion(ctx context.Context, cloud *solrv1beta1.SolrCloud, pvcLabelSelector map[string]string) (allowed bool, className string, err error) {
 	pvcList, err := r.getPVCList(ctx, cloud, pvcLabelSelector)
 	if err != nil {
@@ -1222,8 +1231,12 @@ func (r *SolrCloudReconciler) storageClassAllowsExpansion(ctx context.Context, c
 		// Could not determine the storage class; allow the attempt.
 		return true, "", nil
 	}
+	var reader client.Reader = r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
 	storageClass := &storagev1.StorageClass{}
-	if err = r.Get(ctx, types.NamespacedName{Name: className}, storageClass); err != nil {
+	if err = reader.Get(ctx, types.NamespacedName{Name: className}, storageClass); err != nil {
 		if errors.IsNotFound(err) {
 			// Could not find the storage class; allow the attempt and let the PVC patch surface any error.
 			return true, className, nil
