@@ -543,7 +543,7 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 			VolumeMounts:    volumeMounts,
 			Env:             envVars,
 			EnvFrom:         envFrom,
-			Lifecycle:       defaultSolrLifecycle(terminationGracePeriod),
+			Lifecycle:       defaultSolrLifecycle(),
 			SecurityContext: containerSecurityContext,
 		},
 	}
@@ -1094,15 +1094,10 @@ func GenerateCommonService(solrCloud *solr.SolrCloud) *corev1.Service {
 }
 
 // defaultSolrLifecycle delays SIGTERM, so that endpoint removal reaches kube-proxy before Solr stops listening.
-// The sleep takes at most half of the termination grace period, leaving the rest for Solr to shut down.
-func defaultSolrLifecycle(terminationGracePeriod int64) *corev1.Lifecycle {
-	sleepSeconds := min(5, terminationGracePeriod/2)
-	if sleepSeconds <= 0 {
-		return nil
-	}
+func defaultSolrLifecycle() *corev1.Lifecycle {
 	return &corev1.Lifecycle{
 		PreStop: &corev1.LifecycleHandler{
-			Exec: &corev1.ExecAction{Command: []string{"sleep", strconv.FormatInt(sleepSeconds, 10)}},
+			Exec: &corev1.ExecAction{Command: []string{"sleep", "5"}},
 		},
 	}
 }
