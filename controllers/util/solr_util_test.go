@@ -617,3 +617,9 @@ func TestSettingsUnsupportedBySolr10(t *testing.T) {
 		"the operator's Solr 9 solr.xml contains both settings")
 	assert.Equal(t, []string{"hostContext"}, SettingsUnsupportedBySolr10(`<str name='hostContext'>solr</str><str name = "hostContext">x</str>`))
 }
+
+func TestDefaultSolrLifecycleSleepIsCappedByTerminationGracePeriod(t *testing.T) {
+	assert.Equal(t, []string{"sleep", "5"}, defaultSolrLifecycle(60).PreStop.Exec.Command)
+	assert.Equal(t, []string{"sleep", "2"}, defaultSolrLifecycle(2).PreStop.Exec.Command)
+	assert.Nil(t, defaultSolrLifecycle(0), "No preStop hook without a termination grace period")
+}

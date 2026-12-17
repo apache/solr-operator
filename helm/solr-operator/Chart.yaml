@@ -73,6 +73,11 @@ annotations:
           url: https://github.com/apache/solr-operator/issues/799
         - name: Github PR
           url: https://github.com/apache/solr-operator/pull/854
+    - kind: fixed
+      description: Solr pods get a default `preStop` hook that sleeps for 5 seconds, so that rolling restarts no longer refuse connections to a pod being deleted
+      links:
+        - name: GitHub Issue
+          url: https://github.com/apache/solr-operator/issues/941
   artifacthub.io/images: |
     - name: solr-operator
       image: apache/solr-operator:v0.11.0-prerelease

@@ -874,6 +874,11 @@ var (
 			},
 		},
 	}
+	defaultSolrLifecycle = &corev1.Lifecycle{
+		PreStop: &corev1.LifecycleHandler{
+			Exec: &corev1.ExecAction{Command: []string{"sleep", "5"}},
+		},
+	}
 	testLifecycle = &corev1.Lifecycle{
 		PostStart: &corev1.LifecycleHandler{
 			Exec: &corev1.ExecAction{

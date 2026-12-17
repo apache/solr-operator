@@ -171,6 +171,8 @@ There are various runtime parameters that allow you to customize the running of 
 === Time to wait for Solr to be killed gracefully
 
 When a Solr pod needs to be stopped, or deleted, Kubernetes sends `SIGTERM` to the Solr process, which shuts Solr down gracefully.
+A default `preStop` hook runs `sleep 5` (at most `terminationGracePeriodSeconds`) first, so that the pod leaves the service endpoints before Solr stops listening.
+Setting `customSolrKubeOptions.podOptions.lifecycle` replaces this hook.
 
 The default time given is 60 seconds, before Kubernetes tries to forcefully stop the Solr process.
 You can override this default with the field:

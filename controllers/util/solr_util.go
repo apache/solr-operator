@@ -71,6 +71,9 @@ const (
 
 	DefaultStatefulSetPodManagementPolicy = appsv1.ParallelPodManagement
 
+	// DefaultPreStopSleepSeconds is how long the default preStop hook delays SIGTERM to the Solr container
+	DefaultPreStopSleepSeconds int64 = 5
+
 	DistLibs              = "/opt/solr/dist"
 	ContribLibs           = "/opt/solr/contrib/%s/lib"
 	ModuleLibs            = "/opt/solr/modules/%s/lib"
@@ -543,6 +546,7 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 			VolumeMounts:    volumeMounts,
 			Env:             envVars,
 			EnvFrom:         envFrom,
+			Lifecycle:       defaultSolrLifecycle(terminationGracePeriod),
 			SecurityContext: containerSecurityContext,
 		},
 	}
@@ -1090,6 +1094,20 @@ func GenerateCommonService(solrCloud *solr.SolrCloud) *corev1.Service {
 	}
 	applyCustomServiceOptions(&service.Spec, customOptions)
 	return service
+}
+
+// defaultSolrLifecycle delays SIGTERM, so that endpoint removal reaches kube-proxy before Solr stops listening.
+// The sleep must not exceed the pod's terminationGracePeriodSeconds.
+func defaultSolrLifecycle(terminationGracePeriod int64) *corev1.Lifecycle {
+	sleepSeconds := min(DefaultPreStopSleepSeconds, terminationGracePeriod)
+	if sleepSeconds <= 0 {
+		return nil
+	}
+	return &corev1.Lifecycle{
+		PreStop: &corev1.LifecycleHandler{
+			Exec: &corev1.ExecAction{Command: []string{"sleep", strconv.FormatInt(sleepSeconds, 10)}},
+		},
+	}
 }
 
 // GenerateHeadlessService returns a new Headless corev1.Service pointer generated for the SolrCloud instance
