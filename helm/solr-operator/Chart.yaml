@@ -73,6 +73,11 @@ annotations:
           url: https://github.com/apache/solr-operator/issues/799
         - name: Github PR
           url: https://github.com/apache/solr-operator/pull/854
+    - kind: fixed
+      description: When `watchNamespaces` is set, the chart now grants the operator read access to StorageClasses in a ClusterRole, as a namespaced Role cannot. The operator reads the StorageClass without a cluster-wide watch, so a PVC expansion no longer hangs the SolrCloud reconcile when that access is missing
+      links:
+        - name: GitHub Issue
+          url: https://github.com/apache/solr-operator/issues/938
   artifacthub.io/images: |
     - name: solr-operator
       image: apache/solr-operator:v0.11.0-prerelease

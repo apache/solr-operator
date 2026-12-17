@@ -31,6 +31,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/pointer"
@@ -185,7 +186,11 @@ func determinePvcExpansionClusterOpLockIfNecessary(ctx context.Context, r *SolrC
 	// complete; surface it as an event instead.
 	if allowed, className, scErr := r.storageClassAllowsExpansion(ctx, instance, statefulSet.Spec.Selector.MatchLabels); scErr != nil {
 		// Could not determine; proceed best-effort and let the PVC patch surface any hard rejection.
-		logger.Error(scErr, "Could not verify whether the storage class allows volume expansion; proceeding with the expansion attempt")
+		if apierrors.IsForbidden(scErr) {
+			logger.Info("The operator is not allowed to read the storage class, so it cannot verify that it allows volume expansion; proceeding with the expansion attempt. Grant the operator \"get\" on storageclasses (storage.k8s.io) in a ClusterRole to enable this check", "storageClass", className, "error", scErr.Error())
+		} else {
+			logger.Error(scErr, "Could not verify whether the storage class allows volume expansion; proceeding with the expansion attempt", "storageClass", className)
+		}
 	} else if !allowed {
 		logger.Info("Storage class does not allow volume expansion; ignoring the increased storage request", "storageClass", className, "currentSize", oldSize.String(), "requestedSize", newSize.String())
 		r.Recorder.Eventf(instance, corev1.EventTypeWarning, "PVCExpansionForbidden",

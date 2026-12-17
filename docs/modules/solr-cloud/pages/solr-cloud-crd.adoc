@@ -92,6 +92,11 @@ Therefore the `pvcTemplate.spec` can have an update to `pvcTemplate.spec.resourc
 The storage size can only be increased (PVCs cannot be shrunk), and the backing https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims[`StorageClass` must allow volume expansion] (`allowVolumeExpansion: true`).
 When the size is increased, the operator resizes the data PVCs and then performs a rolling restart of the SolrCloud so the new capacity is picked up on each node.
 If the storage class does not allow expansion, or the request would shrink the PVCs, the operator emits a warning event on the SolrCloud and leaves the storage unchanged.
++
+To check the storage class, the operator needs `get` access to `storageclasses` (`storage.k8s.io`), which are cluster-scoped.
+The Helm chart grants it in a `ClusterRole`, also when `watchNamespaces` is set.
+If you manage the operator's RBAC yourself, grant it in a `ClusterRole` too; a namespaced `Role` cannot grant access to cluster-scoped resources.
+Without that access the operator skips the check and attempts the expansion anyway.
 * **`ephemeral`**
 +
 There are two types of ephemeral volumes that can be specified.
