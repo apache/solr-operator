@@ -111,6 +111,7 @@ However, for ephemeral clusters we are also evicting data before the pod is dele
 Kubernetes allows the Solr Operator to control whether a pod is considered `ready`, or available for requests, via https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-readiness-gate[readinessConditions/readinessGates].
 When the Solr Operator begins the shut-down procedure for a pod, it will first set a `readinessCondition` to `false`, so that no loadBalanced requests (through the common service) go to the pod.
 This readinessCondition will stay set to `false` until the pod is deleted and a new pod is created in its place.
+The Solr container's default `preStop` hook then delays `SIGTERM` by 5 seconds, to give load balancers time to stop routing to the pod before Solr stops listening.
 
 *For this reason, it's a good idea to avoid very aggressive xref:solr-cloud:solr-cloud-crd.adoc#update-strategy[Update Strategies].
 During a rolling restart with a high `maxPodsUnavailable`, requests that go through the common service might be routed to a very small number of pods.*

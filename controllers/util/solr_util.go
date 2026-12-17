@@ -543,6 +543,7 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 			VolumeMounts:    volumeMounts,
 			Env:             envVars,
 			EnvFrom:         envFrom,
+			Lifecycle:       defaultSolrLifecycle(),
 			SecurityContext: containerSecurityContext,
 		},
 	}
@@ -1090,6 +1091,15 @@ func GenerateCommonService(solrCloud *solr.SolrCloud) *corev1.Service {
 	}
 	applyCustomServiceOptions(&service.Spec, customOptions)
 	return service
+}
+
+// defaultSolrLifecycle delays SIGTERM, so that endpoint removal reaches kube-proxy before Solr stops listening.
+func defaultSolrLifecycle() *corev1.Lifecycle {
+	return &corev1.Lifecycle{
+		PreStop: &corev1.LifecycleHandler{
+			Exec: &corev1.ExecAction{Command: []string{"sleep", "5"}},
+		},
+	}
 }
 
 // GenerateHeadlessService returns a new Headless corev1.Service pointer generated for the SolrCloud instance

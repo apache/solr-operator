@@ -221,6 +221,11 @@ _Note that the Helm chart version does not contain a `v` prefix, which the downl
 
 == Upgrade Warnings and Notes
 
+=== v0.11.0
+
+* The Solr container gets a default `preStop` hook that runs `sleep 5`, see xref:solr-cloud:solr-cloud-crd.adoc#time-to-wait-for-solr-to-be-killed-gracefully[Time to wait for Solr to be killed gracefully].
+Unless `customSolrKubeOptions.podOptions.lifecycle` is set, this changes the pod template, so upgrading the operator restarts the Solr pods (except with the `Manual` update strategy), and a custom Solr image must provide the `sleep` command.
+
 === v0.10.0
 
 * *Solr 10 support, and Solr image tags must start with the Solr version*
