@@ -620,6 +620,6 @@ func TestSettingsUnsupportedBySolr10(t *testing.T) {
 
 func TestDefaultSolrLifecycleSleepIsCappedByTerminationGracePeriod(t *testing.T) {
 	assert.Equal(t, []string{"sleep", "5"}, defaultSolrLifecycle(60).PreStop.Exec.Command)
-	assert.Equal(t, []string{"sleep", "2"}, defaultSolrLifecycle(2).PreStop.Exec.Command)
-	assert.Nil(t, defaultSolrLifecycle(0), "No preStop hook without a termination grace period")
+	assert.Equal(t, []string{"sleep", "2"}, defaultSolrLifecycle(4).PreStop.Exec.Command)
+	assert.Nil(t, defaultSolrLifecycle(1), "No preStop hook when the termination grace period is too short")
 }

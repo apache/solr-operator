@@ -71,9 +71,6 @@ const (
 
 	DefaultStatefulSetPodManagementPolicy = appsv1.ParallelPodManagement
 
-	// DefaultPreStopSleepSeconds is how long the default preStop hook delays SIGTERM to the Solr container
-	DefaultPreStopSleepSeconds int64 = 5
-
 	DistLibs              = "/opt/solr/dist"
 	ContribLibs           = "/opt/solr/contrib/%s/lib"
 	ModuleLibs            = "/opt/solr/modules/%s/lib"
@@ -1097,9 +1094,9 @@ func GenerateCommonService(solrCloud *solr.SolrCloud) *corev1.Service {
 }
 
 // defaultSolrLifecycle delays SIGTERM, so that endpoint removal reaches kube-proxy before Solr stops listening.
-// The sleep must not exceed the pod's terminationGracePeriodSeconds.
+// The sleep takes at most half of the termination grace period, leaving the rest for Solr to shut down.
 func defaultSolrLifecycle(terminationGracePeriod int64) *corev1.Lifecycle {
-	sleepSeconds := min(DefaultPreStopSleepSeconds, terminationGracePeriod)
+	sleepSeconds := min(5, terminationGracePeriod/2)
 	if sleepSeconds <= 0 {
 		return nil
 	}
