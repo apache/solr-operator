@@ -153,6 +153,12 @@ func GenerateStatefulSet(solrCloud *solr.SolrCloud, solrCloudStatus *solr.SolrCl
 	}
 	podAnnotations[ServiceTypeAnnotation] = serviceType
 
+	// Added last, so that a user-provided annotation of the same name wins. Only Solr 10+ serves the metrics
+	// format they point at; the SolrCloud reconcile warns about the setting on older versions.
+	if solrCloud.UsesPrometheusScrapeAnnotations() && solrCloud.SolrVersionAtLeast("10") {
+		podAnnotations = MergeLabelsOrAnnotations(podAnnotations, PrometheusScrapeAnnotations(solrCloud))
+	}
+
 	// The isNotStopped readiness gate will always be used for managedUpdates
 	podReadinessGates := []corev1.PodReadinessGate{
 		{
