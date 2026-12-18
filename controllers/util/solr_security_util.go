@@ -239,19 +239,29 @@ func addHostHeaderToProbe(httpGet *corev1.HTTPGetAction, host string) {
 	})
 }
 
+// cmdToPutSecurityJsonInZk returns the script that puts the bootstrap security.json in ZK, unless ZK already has one.
+// "solr zk cp" exits with 1 both when the file is missing and when ZK cannot be reached. So the script waits for ZK, and
+// looks for security.json in the listing of the root. It fails on any ZK error, to not start Solr without security.
 func cmdToPutSecurityJsonInZk() string {
-	cmd := " solr zk cp zk:/security.json /tmp/current_security.json -z $ZK_HOST >/dev/null 2>&1; " +
-		" GET_CURRENT_SECURITY_JSON_EXIT_CODE=$?; " +
-		"if [ ${GET_CURRENT_SECURITY_JSON_EXIT_CODE} -eq 0 ]; then " + // JSON already exists
-		"if [ ! -s /tmp/current_security.json ] || grep -q '^{}$' /tmp/current_security.json ; then " + // File doesn't exist, is empty, or is just '{}'
-		" printf '%s' \"$SECURITY_JSON\" > /tmp/security.json;" +
-		" solr zk cp /tmp/security.json zk:/security.json -z $ZK_HOST >/dev/null 2>&1; " +
-		" echo 'Blank security.json found. Put new security.json in ZK'; " +
+	cmd := "echo 'Waiting for ZooKeeper to be ready...'; " +
+		"ZK_ATTEMPTS=0; " +
+		"until solr zk ls / -z $ZK_HOST > /tmp/zk_root.txt; do " +
+		"ZK_ATTEMPTS=$((ZK_ATTEMPTS+1)); " +
+		"if [ ${ZK_ATTEMPTS} -ge 15 ]; then echo 'ZooKeeper is not ready, giving up'; exit 1; fi; " + // Kubernetes reruns the whole script, including the chroot creation
+		"sleep 2; " +
+		"done; " +
+		"echo 'ZooKeeper is ready!'; " +
+		"if grep -qx 'security.json' /tmp/zk_root.txt; then " + // JSON already exists, so failing to read it is an error
+		"solr zk cp zk:/security.json /tmp/current_security.json -z $ZK_HOST >/dev/null || exit 1; " +
+		"if [ ! -s /tmp/current_security.json ] || grep -q '^{}$' /tmp/current_security.json ; then " + // File is empty, or is just '{}'
+		"printf '%s' \"$SECURITY_JSON\" > /tmp/security.json && " +
+		"solr zk cp /tmp/security.json zk:/security.json -z $ZK_HOST >/dev/null && " +
+		"echo 'Blank security.json found. Put new security.json in ZK' || exit 1; " +
 		"fi; " + // TODO: Consider checking a diff and still applying over the top
-		"elif [ ${GET_CURRENT_SECURITY_JSON_EXIT_CODE} -eq 1 ]; then " + // JSON doesn't exist, but not other error types
-		" printf '%s' \"$SECURITY_JSON\" > /tmp/security.json;" +
-		" solr zk cp /tmp/security.json zk:/security.json -z $ZK_HOST >/dev/null 2>&1; " +
-		" echo 'No security.json found. Put new security.json in ZK'; " +
+		"else " + // JSON doesn't exist
+		"printf '%s' \"$SECURITY_JSON\" > /tmp/security.json && " +
+		"solr zk cp /tmp/security.json zk:/security.json -z $ZK_HOST >/dev/null && " +
+		"echo 'No security.json found. Put new security.json in ZK' || exit 1; " +
 		"fi"
 	return cmd
 }

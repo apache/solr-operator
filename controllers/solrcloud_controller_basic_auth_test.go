@@ -350,13 +350,26 @@ func expectBasicAuthConfigOnPodTemplateWithGomega(g Gomega, solrCloud *solrv1bet
 
 func expectPutSecurityJsonInZkCmd(g Gomega, expInitContainer *corev1.Container) {
 	g.Expect(expInitContainer).To(Not(BeNil()), "Didn't find the setup-zk InitContainer in the sts!")
-	expCmd := "solr zk cp zk:/security.json /tmp/current_security.json -z $ZK_HOST >/dev/null 2>&1;  " +
-		"GET_CURRENT_SECURITY_JSON_EXIT_CODE=$?; if [ ${GET_CURRENT_SECURITY_JSON_EXIT_CODE} -eq 0 ]; then " +
-		"if [ ! -s /tmp/current_security.json ] || grep -q '^{}$' /tmp/current_security.json ; then  " +
-		"printf '%s' \"$SECURITY_JSON\" > /tmp/security.json; solr zk cp /tmp/security.json zk:/security.json -z $ZK_HOST >/dev/null 2>&1; " +
-		" echo 'Blank security.json found. Put new security.json in ZK'; fi; elif [ ${GET_CURRENT_SECURITY_JSON_EXIT_CODE} -eq 1 ]; then " +
-		" printf '%s' \"$SECURITY_JSON\" > /tmp/security.json; solr zk cp /tmp/security.json zk:/security.json -z $ZK_HOST >/dev/null 2>&1; " +
-		" echo 'No security.json found. Put new security.json in ZK'; fi"
+	expCmd := "echo 'Waiting for ZooKeeper to be ready...'; " +
+		"ZK_ATTEMPTS=0; " +
+		"until solr zk ls / -z $ZK_HOST > /tmp/zk_root.txt; do " +
+		"ZK_ATTEMPTS=$((ZK_ATTEMPTS+1)); " +
+		"if [ ${ZK_ATTEMPTS} -ge 15 ]; then echo 'ZooKeeper is not ready, giving up'; exit 1; fi; " +
+		"sleep 2; " +
+		"done; " +
+		"echo 'ZooKeeper is ready!'; " +
+		"if grep -qx 'security.json' /tmp/zk_root.txt; then " +
+		"solr zk cp zk:/security.json /tmp/current_security.json -z $ZK_HOST >/dev/null || exit 1; " +
+		"if [ ! -s /tmp/current_security.json ] || grep -q '^{}$' /tmp/current_security.json ; then " +
+		"printf '%s' \"$SECURITY_JSON\" > /tmp/security.json && " +
+		"solr zk cp /tmp/security.json zk:/security.json -z $ZK_HOST >/dev/null && " +
+		"echo 'Blank security.json found. Put new security.json in ZK' || exit 1; " +
+		"fi; " +
+		"else " +
+		"printf '%s' \"$SECURITY_JSON\" > /tmp/security.json && " +
+		"solr zk cp /tmp/security.json zk:/security.json -z $ZK_HOST >/dev/null && " +
+		"echo 'No security.json found. Put new security.json in ZK' || exit 1; " +
+		"fi"
 	g.Expect(expInitContainer.Command[2]).To(ContainSubstring(expCmd), "setup-zk initContainer not configured to bootstrap security.json!")
 }
 
